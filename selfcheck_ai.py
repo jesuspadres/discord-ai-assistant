@@ -25,7 +25,8 @@ def call(name, args, cid="c1"):
 
 
 def last_tool_result(body):
-    return json.loads([m for m in body["messages"] if m["role"] == "tool"][-1]["content"])
+    r = json.loads([m for m in body["messages"] if m["role"] == "tool"][-1]["content"])
+    return r["untrusted_outside_text"] if isinstance(r, dict) and "untrusted_outside_text" in r else r
 
 
 class Chan:
@@ -56,7 +57,7 @@ async def main():
                          channel=SimpleNamespace(name="vc"),
                          stop=lambda: skips.append(1))
     guild = SimpleNamespace(id=42, name="Los Pibes", voice_client=vc)
-    member = SimpleNamespace(display_name="Jessy", guild=guild, voice=SimpleNamespace(channel="vc"))
+    member = SimpleNamespace(display_name="Jessy", guild=guild, voice=SimpleNamespace(channel=vc.channel))  # in the bot's channel
     chan = Chan()
 
     # 1) playlist from a song: radio -> queue the first five -> reply
@@ -73,7 +74,7 @@ async def main():
     assert len(q) == 5 and all(i.startswith("https://www.youtube.com/watch?v=") for i in q)
     assert "puse 5" in chan.sent[-1] and chan.sent[-1].split(" Listo")[0] in bot.CONFIG["intros"]
     assert seen[0]["tools"] and seen[0]["messages"][0]["role"] == "system" and "Jessy: haz una" in seen[0]["messages"][-1]["content"]
-    radio = json.loads([m for m in seen[1]["messages"] if m["role"] == "tool"][0]["content"])
+    radio = json.loads([m for m in seen[1]["messages"] if m["role"] == "tool"][0]["content"])["untrusted_outside_text"]
     assert len(radio) == 8 and all(s["videoId"] for s in radio), radio
 
     # 2) follow-up remembers the conversation; chatter -> SKIP stays silent

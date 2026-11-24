@@ -107,15 +107,25 @@ ipcMain.handle("video:hide", () => closeVideo());
 const EDGE = ["C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
               "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe"].find(p => fs.existsSync(p));
 const SIGNIN_PROFILE = path.join(require("os").homedir(), ".cache", "discord-music-bot", "youtube-signin");
-const DEBUG_PORT = 9227;  // local-only, open just while the sign-in window is up
 let signingIn = false;
 
-function cdp(wsUrl, method, params = {}) {  // one Chrome DevTools Protocol call
-  return new Promise((resolve, reject) => {
-    const ws = new WebSocket(wsUrl);
-    ws.onopen = () => ws.send(JSON.stringify({ id: 1, method, params }));
-    ws.onmessage = m => { const r = JSON.parse(m.data); if (r.id === 1) { ws.close(); r.error ? reject(r.error) : resolve(r.result); } };
-    ws.onerror = () => reject(new Error("devtools connection failed"));
+// Edge's DevTools over --remote-debugging-pipe: no network port, only this process can talk to it.
+// Messages are JSON ending in \0, written to Edge's fd 3 and read from its fd 4.
+function devtools(edge) {
+  let buf = "", n = 0;
+  const waiting = new Map();
+  edge.stdio[4].on("data", d => {
+    buf += d;
+    for (let i; (i = buf.indexOf("\0")) >= 0; buf = buf.slice(i + 1)) {
+      const m = JSON.parse(buf.slice(0, i)), w = waiting.get(m.id);
+      if (w) { waiting.delete(m.id); m.error ? w.reject(m.error) : w.resolve(m.result); }
+    }
+  });
+  return (method, params = {}) => new Promise((resolve, reject) => {
+    if (edge.exitCode !== null) return reject(new Error("Edge closed"));
+    const id = ++n;
+    waiting.set(id, { resolve, reject });
+    edge.stdio[3].write(JSON.stringify({ id, method, params }) + "\0");
   });
 }
 
@@ -135,19 +145,17 @@ ipcMain.handle("youtube:signin", async () => {
   if (signingIn || !EDGE) return;
   signingIn = true;
   const edge = require("child_process").spawn(EDGE, [
-    `--user-data-dir=${SIGNIN_PROFILE}`, `--remote-debugging-port=${DEBUG_PORT}`, "--remote-debugging-address=127.0.0.1",
-    "--no-first-run", "--new-window",
-    "https://accounts.google.com/ServiceLogin?service=youtube&continue=" + encodeURIComponent("https://www.youtube.com/")]);
+    `--user-data-dir=${SIGNIN_PROFILE}`, "--remote-debugging-pipe", "--no-first-run", "--new-window",
+    "https://accounts.google.com/ServiceLogin?service=youtube&continue=" + encodeURIComponent("https://www.youtube.com/")],
+    { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
+  const cdp = devtools(edge);
   try {
-    for (let i = 0; i < 300; i++) {  // up to 10 minutes to sign in
+    for (let i = 0; i < 300 && edge.exitCode === null; i++) {  // up to 10 minutes to sign in; stops if Edge is closed
       await new Promise(r => setTimeout(r, 2000));
-      let ws;
-      try { ws = (await (await fetch(`http://127.0.0.1:${DEBUG_PORT}/json/version`)).json()).webSocketDebuggerUrl; }
-      catch { if (edge.exitCode !== null && i > 3) break; continue; }  // Edge closed before signing in
-      const { cookies } = await cdp(ws, "Storage.getCookies");
+      const { cookies } = await cdp("Storage.getCookies").catch(() => ({ cookies: [] }));
       if (cookies.some(c => c.name === "SAPISID" && /youtube\.com$/.test(c.domain))) {
         await copyLogin(cookies);
-        await cdp(ws, "Browser.close").catch(() => {});
+        await cdp("Browser.close").catch(() => {});
         break;
       }
     }
@@ -159,8 +167,30 @@ ipcMain.handle("youtube:signin", async () => {
 ipcMain.handle("youtube:signedIn", async () =>
   (await session.fromPartition(YT_PARTITION).cookies.get({ domain: ".youtube.com", name: "SAPISID" })).length > 0);
 
+// live websites (site:show) must never reach your PC or home network: block local addresses up front, and if a
+// site's name turns out to point at one (DNS rebinding), blank the view
+function isLocal(h) {  // a host name or IP address on this PC / the home network
+  h = (h || "").replace(/^\[|\]$/g, "").toLowerCase();
+  if (h.includes(":")) return /^(::1?$|f[cd]|fe[89ab]|::ffff:)/.test(h);  // IPv6 loopback, private, link-local, v4-mapped
+  return /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|0\.)/.test(h)
+    || h === "localhost" || /\.(local|localhost|internal|lan|home|arpa)$/.test(h);
+}
+function guardWeb() {
+  const web = session.fromPartition("persist:web");
+  web.webRequest.onBeforeRequest((d, done) => {
+    let host = "";
+    try { host = new URL(d.url).hostname; } catch {}
+    done({ cancel: /^https?:/.test(d.url) && isLocal(host) });
+  });
+  web.webRequest.onResponseStarted(d => {
+    if (d.ip && isLocal(d.ip) && video && video.webContents.id === d.webContentsId)
+      video.webContents.loadURL("about:blank").catch(() => {});
+  });
+}
+
 app.whenReady().then(() => {
   session.fromPartition(YT_PARTITION).setUserAgent(chromeUA());
+  guardWeb();
   win = new BrowserWindow({
     width: 1600, height: 900, title: "Stream view", backgroundColor: "#120C2E", autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true,

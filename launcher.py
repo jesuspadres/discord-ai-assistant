@@ -78,7 +78,7 @@ def check_exit():
         if code in EXIT_REASONS:
             last_exit["message"] = EXIT_REASONS[code]
         elif code not in (0, None):
-            crash = [l for l in tail(os.path.join(HERE, "console.log"), 8) if l.strip()]
+            crash = [l for l in tail(os.path.join(settings.LOG_DIR, "console.log"), 8) if l.strip()]
             last_exit["message"] = "The bot stopped unexpectedly: " + (crash[-1] if crash else f"exit code {code}")
         bot.update(pid=None, proc=None, mode=None, port=None, key=None, started=None)
         try:
@@ -106,7 +106,7 @@ def start(mode: str) -> str | None:
     key = secrets.token_urlsafe(24)
     env = {**os.environ, "BOT_CONTROL_PORT": str(port), "BOT_CONTROL_KEY": key, "PYTHONIOENCODING": "utf-8"}
     proc = subprocess.Popen([os.path.join(HERE, python), script], cwd=HERE, env=env, stdin=subprocess.DEVNULL,
-                            stdout=open(os.path.join(HERE, "console.log"), "w"), stderr=subprocess.STDOUT,
+                            stdout=open(os.path.join(settings.LOG_DIR, "console.log"), "w"), stderr=subprocess.STDOUT,
                             creationflags=subprocess.CREATE_NO_WINDOW)
     bot.update(pid=proc.pid, proc=proc, mode=mode, port=port, key=key, started=time.time())
     last_exit["message"] = None
@@ -190,7 +190,8 @@ def status(stage: bool = False) -> dict:
         except OSError:
             state = None  # still logging in to Discord (the control channel opens once it's connected)
     keep = ("[player]", "[voice]", "[app]", "Logged in", "WARNING", "ERROR", "Traceback")
-    log = [l for l in tail(os.path.join(HERE, "bot.log")) if any(k in l for k in keep)][-25:]
+    log = [l for l in tail(os.path.join(settings.LOG_DIR, "bot.log")) if any(k in l for k in keep)
+           and " said " not in l][-25:]  # never show what people said in the app, even with transcripts logged
     return {"running": bool(bot["pid"]), "mode": bot["mode"], "started": bot["started"], "state": state,
             "exit": last_exit["message"], "has_token": bool(keyring.get_password(KEYRING_SERVICE, "token")),
             "has_ai_key": bool(keyring.get_password(KEYRING_SERVICE, "ai_key")),
@@ -219,7 +220,7 @@ class Handler(BaseHTTPRequestHandler):
             super().handle_one_request()
         except Exception as e:  # never leave the window waiting on a request that crashed (no console to see it)
             import traceback
-            with open(os.path.join(HERE, "launcher.log"), "a", encoding="utf-8") as f:
+            with open(os.path.join(settings.LOG_DIR, "launcher.log"), "a", encoding="utf-8") as f:
                 f.write(f"{time.ctime()} {getattr(self, 'path', '?')}\n{traceback.format_exc()}\n")
             try:
                 self.reply(500, {"error": f"The app hit an error: {type(e).__name__}: {e}"})

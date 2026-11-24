@@ -158,6 +158,7 @@ async def main():
     assert r.sent and r.sent[0][1] and not vc.paused, "outsider must be refused privately"
     await bot.press("toggle", SimpleNamespace(guild=guild, user=me_in, response=Resp()))
     assert vc.paused and msg.embed.author.name == "⏸  Paused" and msg.embed.color.value == bot.PAUSED
+    await asyncio.sleep(0.2)  # a frame being read at the moment of pausing may still land
     frozen = bot.card(guild, *bot.now_playing[7][:2]).description
     await asyncio.sleep(1.5)
     assert bot.card(guild, *bot.now_playing[7][:2]).description == frozen, ("bar must stop while paused", frozen, bot.card(guild, *bot.now_playing[7][:2]).description)

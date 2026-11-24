@@ -85,7 +85,7 @@ class Download:
         # yt-dlp does the download (YouTube 403s plain ffmpeg requests); errors go to ytdlp.log
         self.proc = subprocess.Popen(
             [sys.executable, "-m", "yt_dlp", "-q", "--js-runtimes", "node", "-f", "bestaudio/best", "-o", "-", page_url],
-            stdout=subprocess.PIPE, stderr=open("ytdlp.log", "a"))
+            stdout=subprocess.PIPE, stderr=open(os.path.join(settings.LOG_DIR, "ytdlp.log"), "a"))
         self.buf, self.done, self.cond = bytearray(), False, threading.Condition()
         threading.Thread(target=self._pull, daemon=True).start()
 
@@ -1114,6 +1114,18 @@ async def help(ctx: commands.Context):
     await ctx.send(random.choice(CONFIG["intros"]) or None, embed=help_embed())
 
 
+OPEN_COMMANDS = {"help", "queue", "panel", "ai", "test"}  # look-only (the AI checks each of its own actions)
+
+
+@client.check
+async def in_bots_channel(ctx: commands.Context) -> bool:
+    """Same rule as the buttons: while the bot is in a voice channel, only people in it can control the music."""
+    vc = ctx.voice_client
+    if not vc or ctx.command.name in OPEN_COMMANDS or getattr(ctx.author.voice, "channel", None) == vc.channel:
+        return True
+    raise commands.CheckFailure(f"Join **{vc.channel.name}** to control the music.")
+
+
 @client.event
 async def on_command_error(ctx: commands.Context, error: commands.CommandError):
     p = CONFIG["prefix"]
@@ -1122,6 +1134,8 @@ async def on_command_error(ctx: commands.Context, error: commands.CommandError):
                  "watch": "watch <YouTube link or search>", "seek": "seek <time, e.g. 1:23>",
                  "ai": "ai <what you want, e.g. make a chill playlist>"}
         await say(ctx, f"Usage: `{p}{usage.get(ctx.command.name, ctx.command.name)}`")
+    elif isinstance(error, commands.CheckFailure):
+        await say(ctx, str(error))
     elif isinstance(error, commands.CommandNotFound):
         # other unknown ".something" (like "...") stays silent; these two exist only in voice mode
         if ctx.invoked_with in ("listen", "unlisten"):
@@ -1307,7 +1321,7 @@ def run():
     except OSError:
         print("The bot is already running (from the app or another terminal). Stop that one first.")
         sys.exit(4)
-    file_log = logging.FileHandler("bot.log", mode="w", encoding="utf-8")  # so the log can be read after a run
+    file_log = logging.FileHandler(os.path.join(settings.LOG_DIR, "bot.log"), mode="w", encoding="utf-8")  # so the log can be read after a run
     file_log.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     logging.getLogger("discord").addHandler(file_log)
     logging.getLogger("discord").setLevel(logging.INFO)

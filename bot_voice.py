@@ -211,7 +211,7 @@ class Ears(discord.sinks.Sink):
             self.speaker, self.command, self.streams, self.recent = None, [], {}, {}  # fresh start for everyone
         if not text:
             return
-        log.info(f"[voice] {member} said {text!r}")
+        log.info(f"[voice] {member} said {bot.settings.private(text)}")
         await run_voice_command(text, member, self.channel)
 
     def open_window(self, member) -> bool:

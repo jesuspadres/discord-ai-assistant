@@ -126,5 +126,16 @@ Only the person who said "hey bot" is listened to until the command ends.
 `.venv\Scripts\python selfcheck.py` tests Spotify parsing, YouTube lookup and audio decoding.
 `.venv\Scripts\python selfcheck_card.py` tests the now-playing card and buttons (add `voice` and use .venv-voice for py-cord).
 `.venv\Scripts\python selfcheck_ai.py` tests the AI assistant with a fake model (free) and real YouTube Music lookups.
+`.venv\Scripts\python selfcheck_security.py` tests the safety rules below.
+
+## Safety rules
+- While the bot is in a voice channel, only people in that channel can control it (commands, buttons, the AI).
+  Anyone can still look things up (`.queue`, `.help`, asking the AI who someone is).
+- Text the AI reads from web pages and search results is marked untrusted; after reading it, the AI won't delete
+  playlists or stop / clear / disconnect in that same request.
+- The bot and the Stream view only open public internet addresses, checked at connect time, never your PC or network.
+- YouTube sign-in talks to Edge over a private pipe (no network debug port).
+- Logs live in `%USERPROFILE%\.cache\discord-music-bot\logs` (not OneDrive) and leave out what people say or ask.
+  To log that while debugging, start the bot with `BOT_LOG_TRANSCRIPTS=1`.
 
 If YouTube playback breaks later, update yt-dlp first: `.venv\Scripts\pip install -U "yt-dlp[default]"`
