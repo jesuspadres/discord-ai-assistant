@@ -4,7 +4,7 @@ import json, os, re
 PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
 # logs live outside this (OneDrive-synced) folder; ~/.cache because Store Python can't write to its real AppData
 LOG_DIR = os.path.join(os.path.expanduser("~"), ".cache", "discord-music-bot", "logs")
-os.makedirs(LOG_DIR, exist_ok=True)
+os.makedirs(LOG_DIR, mode=0o700, exist_ok=True)  # Mac: only your account can read the logs
 LOG_TRANSCRIPTS = os.environ.get("BOT_LOG_TRANSCRIPTS") == "1"  # what people say/ask is only logged when debugging
 
 

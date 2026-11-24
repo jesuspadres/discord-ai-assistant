@@ -123,9 +123,12 @@ def start(mode: str) -> str | None:
                             creationflags=NO_WINDOW, start_new_session=not WINDOWS)  # Mac: own group, for stop()
     bot.update(pid=proc.pid, proc=proc, mode=mode, port=port, key=key, started=time.time())
     last_exit["message"] = None
-    os.makedirs(os.path.dirname(RUNTIME), exist_ok=True)
-    with open(RUNTIME, "w") as f:
+    os.makedirs(os.path.dirname(RUNTIME), mode=0o700, exist_ok=True)
+    # only your account may read it (it holds the bot's control key); Mac home folders are readable by other users
+    with os.fdopen(os.open(RUNTIME, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
         json.dump({k: bot[k] for k in ("pid", "mode", "port", "key", "started")}, f)
+    if not WINDOWS:
+        os.chmod(RUNTIME, 0o600)  # also tightens a file an older version created
     return None
 
 
