@@ -1,0 +1,3 @@
+# Mac scripts must keep Unix line endings or they won't run
+*.sh text eol=lf
+*.command text eol=lf

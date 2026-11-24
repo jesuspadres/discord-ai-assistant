@@ -102,10 +102,12 @@ ipcMain.handle("video:bounds", (_e, rect) => { if (video) video.setBounds(rect);
 ipcMain.handle("video:hide", () => closeVideo());
 
 // "Sign in to YouTube": Google refuses sign-in inside app windows ("this browser may not be secure"), so the
-// person signs in in a real Edge window with its own separate profile. Once YouTube shows them signed in, its
+// person signs in in a real Edge (or, on a Mac, Chrome/Edge) window with its own separate profile. Once YouTube shows them signed in, its
 // YouTube/Google login cookies are copied into this window's saved session and that Edge window is closed.
 const EDGE = ["C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
-              "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe"].find(p => fs.existsSync(p));
+              "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+              "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+              "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"].find(p => fs.existsSync(p));
 const SIGNIN_PROFILE = path.join(require("os").homedir(), ".cache", "discord-music-bot", "youtube-signin");
 let signingIn = false;
 

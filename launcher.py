@@ -1,9 +1,11 @@
 """Desktop app for the music bot: start/stop it, edit settings, see and edit what's playing.
 Run: .venv\\Scripts\\pythonw.exe launcher.py   (the desktop shortcut does this; no console window)
+Mac: double-click "Music Bot.command" (runs .venv/bin/python launcher.py); set it up once with setup-mac.sh.
 
-The app is a page served on 127.0.0.1 and shown in an Edge app window. The bot runs as its own process,
+The app is a page served on 127.0.0.1 and shown in an Edge (Windows) or Chrome/Edge (Mac) app window. The bot runs as its own process,
 so closing the window never stops the music; reopening the app reconnects to the running bot."""
-import ctypes, importlib, json, os, re, secrets, socket, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
+import ctypes, importlib, json, os, re, secrets, signal, socket, subprocess, sys, threading, time
+import urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import keyring
@@ -16,7 +18,10 @@ PORT = 8765
 BOT_LOCK_PORT = 8766  # bot.py holds this while running (see INSTANCE_LOCK_PORT there)
 KEYRING_SERVICE = "discord-music-bot"
 RUNTIME = os.path.expanduser("~/.cache/discord-music-bot/runtime.json")  # how a reopened app finds the running bot
-MODES = {"music": (r".venv\Scripts\python.exe", "bot.py"), "voice": (r".venv-voice\Scripts\python.exe", "bot_voice.py")}
+WINDOWS = os.name == "nt"  # everything else here is treated as a Mac
+VENV_PY = r"Scripts\python.exe" if WINDOWS else "bin/python"
+MODES = {"music": (os.path.join(".venv", VENV_PY), "bot.py"), "voice": (os.path.join(".venv-voice", VENV_PY), "bot_voice.py")}
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # Windows: don't flash a console window (no such thing on Mac)
 EXIT_REASONS = {2: "No bot token saved yet. Paste it under Bot token, then start again.",
                 3: "Discord rejected the bot token (was it reset?). Paste the new one under Bot token.",
                 4: "The bot is already running somewhere else, probably a terminal. Close that one first (Ctrl+C)."}
@@ -29,6 +34,14 @@ last_poll = [time.monotonic()]
 def alive(pid) -> bool:
     if not pid:
         return False
+    if bot["proc"] is not None and bot["proc"].pid == pid:
+        return bot["proc"].poll() is None  # our own child (on a Mac this also stops it lingering as a zombie)
+    if not WINDOWS:  # started by an earlier app session (reattached from runtime.json)
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
     k = ctypes.windll.kernel32
     h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
     if not h:
@@ -107,7 +120,7 @@ def start(mode: str) -> str | None:
     env = {**os.environ, "BOT_CONTROL_PORT": str(port), "BOT_CONTROL_KEY": key, "PYTHONIOENCODING": "utf-8"}
     proc = subprocess.Popen([os.path.join(HERE, python), script], cwd=HERE, env=env, stdin=subprocess.DEVNULL,
                             stdout=open(os.path.join(settings.LOG_DIR, "console.log"), "w"), stderr=subprocess.STDOUT,
-                            creationflags=subprocess.CREATE_NO_WINDOW)
+                            creationflags=NO_WINDOW, start_new_session=not WINDOWS)  # Mac: own group, for stop()
     bot.update(pid=proc.pid, proc=proc, mode=mode, port=port, key=key, started=time.time())
     last_exit["message"] = None
     os.makedirs(os.path.dirname(RUNTIME), exist_ok=True)
@@ -129,8 +142,13 @@ def stop() -> str | None:
             break
         time.sleep(0.2)
     else:  # didn't exit in 8 s: end it and its helpers (yt-dlp, ffmpeg)
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(bot["pid"])], capture_output=True,
-                       creationflags=subprocess.CREATE_NO_WINDOW)
+        if WINDOWS:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(bot["pid"])], capture_output=True, creationflags=NO_WINDOW)
+        else:
+            try:
+                os.killpg(bot["pid"], signal.SIGKILL)  # the bot and its yt-dlp / ffmpeg helpers
+            except OSError:
+                pass
     check_exit()
     last_exit["message"] = None
     return None
@@ -230,7 +248,7 @@ class Handler(BaseHTTPRequestHandler):
     def stream_video(self, vid: str):
         """A YouTube video whose owner blocks embedding, played through the app instead: yt-dlp fetches it,
         ffmpeg re-wraps it so the browser can play while it downloads. Stops when the window stops watching."""
-        flags = subprocess.CREATE_NO_WINDOW
+        flags = NO_WINDOW
         ytdlp = subprocess.Popen([os.path.join(HERE, MODES["music"][0]), "-m", "yt_dlp", "-q", "--js-runtimes", "node",
                                   "-f", "18/best[ext=mp4][acodec!=none][vcodec!=none]", "-o", "-",
                                   f"https://www.youtube.com/watch?v={vid}"],
@@ -341,11 +359,18 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(400 if err else 200, {"error": err} if err else {"ok": True})
 
 
-ELECTRON = os.path.expanduser(r"~\.cache\discord-music-bot\electron\node_modules\electron\dist\electron.exe")
+ELECTRON = os.path.join(os.path.expanduser("~"), ".cache", "discord-music-bot", "electron", "node_modules", "electron",
+                        "dist", "electron.exe" if WINDOWS else "Electron.app/Contents/MacOS/Electron")
+# browsers that can open the app as its own window (--app); Chromium-based, for the flags below
+BROWSERS = [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"] if WINDOWS else \
+           ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"]
 
 
 def open_stage():
-    """The Stream view: in the Electron window when it's installed (it plays every YouTube video), else in Edge."""
+    """The Stream view: in the Electron window when it's installed (it plays every YouTube video), else a browser."""
     if os.path.exists(ELECTRON):
         return subprocess.Popen([ELECTRON, os.path.join(HERE, "stage-shell"), f"http://127.0.0.1:{PORT}/stage"])
     return open_window("/stage", "1600,900", autoplay=True)
@@ -353,12 +378,11 @@ def open_stage():
 
 def open_window(path: str = "/", size: str = "1200,840", autoplay: bool = False):
     url = f"http://127.0.0.1:{PORT}{path}"
-    for edge in (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-                 r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"):
+    for edge in BROWSERS:
         if os.path.exists(edge):
             # autoplay: videos the AI puts up should start with sound, without someone clicking the window first
             # autoplay also marks the Stream view: keep drawing it while covered, or Discord's share goes black
-            # (Edge only honours these when no other Edge window is open)
+            # (the browser only honours these when no other window of it is open)
             extra = ["--autoplay-policy=no-user-gesture-required", "--disable-features=CalculateNativeWinOcclusion",
                      "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding"] if autoplay else []
             return subprocess.Popen([edge, f"--app={url}", f"--window-size={size}", *extra])

@@ -21,6 +21,19 @@ The first run asks for the bot token and saves it in Windows Credential Manager
 (entry "discord-music-bot"), so later runs start straight away. If you reset the token,
 the bot forgets the old one and asks again. Turn on **Message Content Intent** on the Bot tab.
 
+## On a Mac
+Everything works the same on macOS (Apple Silicon or Intel), in the same code.
+1. Install Homebrew from https://brew.sh if you don't have it.
+2. In Terminal, in this folder: `bash setup-mac.sh` (one time; installs Python 3.12, ffmpeg, Node.js, both bot
+   environments, the Stream view window and the voice models, ~650 MB).
+3. Double-click **Music Bot.command** to open the app. The first time, macOS may block it: right-click it > Open > Open.
+   Keep its Terminal window open (minimized is fine) while you use the app.
+
+Differences from Windows: the app opens in Google Chrome, Edge or Brave (one of them must be installed); the token
+and AI key go in the Mac Keychain; **Sign in to YouTube** uses Chrome or Edge; `selfcheck_voice.py` needs Windows
+(it uses Windows text-to-speech), the other self-checks run with `.venv/bin/python` instead of `.venv\Scripts\python`.
+Not tested on a real Mac yet.
+
 ## The app (no terminal needed)
 Double-click **Music Bot** on the desktop (it runs `.venv\Scripts\pythonw.exe launcher.py`). From the window you can:
 start/stop the bot (Music, or Music + voice), see what's playing on a spinning record, pause/skip/shuffle/stop,
