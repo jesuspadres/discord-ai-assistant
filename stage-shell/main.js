@@ -180,7 +180,8 @@ function guardWeb() {
   web.webRequest.onBeforeRequest((d, done) => {
     let host = "";
     try { host = new URL(d.url).hostname; } catch {}
-    done({ cancel: /^https?:/.test(d.url) && isLocal(host) });
+    // any scheme (WebSockets too) to a local address, and anything that isn't a normal web resource
+    done({ cancel: isLocal(host) || !/^(https?|wss?|data|blob|about):/.test(d.url) });
   });
   web.webRequest.onResponseStarted(d => {
     if (d.ip && isLocal(d.ip) && video && video.webContents.id === d.webContentsId)

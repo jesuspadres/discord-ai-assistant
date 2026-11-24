@@ -17,7 +17,8 @@ async def main():
     assert ai._blocked("control", {"action": "stop"}, r_out) and not ai._blocked("control", {"action": "stop"}, r_in)
     assert not ai._blocked("web_search", {"query": "x"}, r_out), "lookups are open to everyone"
     assert ai._blocked("delete_playlist", {"name": "gym"}, r_out)
-    for name in ("stop", "help"):
+    assert ai._blocked("show_card", {"title": "x"}, r_out), "only the channel puts things on the shared screen"
+    for name in ("stop", "test", "help"):
         ctx = SimpleNamespace(voice_client=guild.voice_client, author=outside, command=SimpleNamespace(name=name))
         try:
             ok = await bot.in_bots_channel(ctx)
@@ -29,6 +30,9 @@ async def main():
     # 2) after reading web / search text, destructive actions wait for the person to ask directly
     r_in.read_outside_text = True
     assert ai._blocked("delete_playlist", {"name": "gym"}, r_in) and ai._blocked("control", {"action": "leave"}, r_in)
+    assert ai._blocked("remove_songs", {"positions": [1]}, r_in) and ai._blocked("control", {"action": "skip"}, r_in)
+    assert not ai._blocked("queue_songs", {"songs": [], "play_now": True}, r_in), "search then play now still works"
+    assert {"show_video", "open_link", "identify_song"} <= ai.OUTSIDE_TEXT_TOOLS
     assert not ai._blocked("queue_songs", {"songs": []}, r_in), "normal actions still work after a search"
     assert "untrusted_outside_text" in ai.system_prompt()
     print("web text can't trigger destructive actions OK")
@@ -50,6 +54,7 @@ async def main():
                           "'10.0.0.8','printer.local','fcbarcelona.com','tiktok.com','8.8.8.8','172.32.0.1'].map(isLocal)))"],
                          capture_output=True, text=True, check=True).stdout.strip()
     assert out == "[true,true,true,true,true,true,false,false,false,false]", out
+    assert "cancel: isLocal(host) ||" in js, "local addresses are blocked for every scheme (WebSockets too)"
     print("Stream view websites can't reach the home network OK")
 
     # 3) logs are outside the OneDrive folder and hide what people said
