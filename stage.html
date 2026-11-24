@@ -1,0 +1,404 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stream view</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=Bagel+Fat+One&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --night: #120C2E; --plum: #1F1650; --pink: #FF4FA3; --sun: #FFC94A; --text: #F3EEFF; --muted: #A79BD8;
+    --display: "Bagel Fat One", "Arial Rounded MT Bold", system-ui, sans-serif;
+    --body: "Atkinson Hyperlegible", "Segoe UI", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--night); color: var(--text); font: 18px/1.4 var(--body); overflow: hidden; }
+  .stage { display: grid; grid-template-columns: minmax(0, 1fr) 30vw; grid-template-rows: 100vh; height: 100vh; }
+  .stage > * { min-height: 0; }  /* long lyrics scroll inside their box instead of stretching the page */
+
+  /* the one loud thing: the video, edge to edge */
+  .screen { position: relative; background: #000; overflow: hidden; }
+  .screen iframe, .screen .player { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+  .art { position: absolute; inset: 0; background: center/cover no-repeat; filter: blur(28px) brightness(.45); transform: scale(1.15); }
+  .art-front { position: absolute; inset: 0; margin: auto; width: min(52vh, 70%); aspect-ratio: 1; border-radius: 22px;
+    background: center/cover no-repeat; box-shadow: 0 30px 80px #000a; }
+  .hidden { display: none !important; }
+  .idle { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; gap: 14px;
+    background: radial-gradient(circle at 30% 30%, #3A2490 0, var(--night) 60%); }
+  .idle h1 { font: 9vw/1 var(--display); margin: 0; color: var(--pink); }
+  .idle p { font-size: 1.6vw; color: var(--muted); margin: 0; }
+
+  /* what the AI pulled up */
+  .panel-video { position: absolute; inset: 0; background: #000; z-index: 2; }
+  .panel-video.narrow { right: 32%; }  /* an AI answer is showing beside the video */
+  .sidecard { position: absolute; top: 0; right: 0; bottom: 0; width: 32%; z-index: 3; background: var(--plum);
+    border-left: 2px solid #ffffff1f; padding: 28px 24px; overflow: auto; display: flex; flex-direction: column; gap: 14px;
+    animation: rise .35s ease-out; }
+  .sidecard img { width: 100%; max-height: 45%; object-fit: cover; border-radius: 16px; }
+  .sidecard h2 { font: 1.8vw/1.1 var(--display); margin: 0; }
+  .sidecard p { margin: 0; color: #DCD3FF; font-size: 1.05vw; white-space: pre-line; }
+  .sidecard .who { color: var(--sun); font-size: .9vw; }
+  .panel-tag { position: absolute; left: 24px; top: 20px; z-index: 3; background: #FF4FA359; color: #fff;
+    font-weight: 700; padding: 6px 14px; border-radius: 999px; backdrop-filter: blur(8px); text-shadow: 0 1px 2px #0008; }
+  .card { position: absolute; left: 4%; right: 4%; bottom: 5%; z-index: 3; display: flex; gap: 22px; align-items: flex-start;
+    background: #1F1650ee; border: 2px solid #ffffff1f; border-radius: 22px; padding: 22px; backdrop-filter: blur(10px);
+    animation: rise .35s ease-out; }
+  .card img { width: 150px; height: 150px; object-fit: cover; border-radius: 16px; flex: none; }
+  .card h2 { font: 2.1vw/1.1 var(--display); margin: 0 0 8px; }
+  .card p { margin: 0; color: #DCD3FF; font-size: 1.05vw; max-height: 9.5em; overflow: hidden; white-space: pre-line; }
+  .card .who { color: var(--sun); font-size: .9vw; margin-top: 8px; }
+  @keyframes rise { from { transform: translateY(24px); opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { .card, .toast { animation: none; } }
+
+  /* sidebar */
+  aside { display: flex; flex-direction: column; gap: 18px; padding: 28px 26px; background: var(--plum); min-width: 0; }
+  .now small { color: var(--sun); font-weight: 700; letter-spacing: .02em; }
+  .now h2 { font: 2vw/1.1 var(--display); margin: 6px 0 4px; display: -webkit-box; -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical; overflow: hidden; }
+  .now .by { color: var(--muted); font-size: .95vw; }
+  .bar { display: flex; align-items: center; gap: 10px; margin-top: 12px; color: var(--muted); font-variant-numeric: tabular-nums; font-size: .85vw; }
+  .track { flex: 1; height: 7px; background: #ffffff1f; border-radius: 9px; overflow: hidden; }
+  .fill { height: 100%; width: 0; background: var(--sun); }
+  .lyrics { flex: 1; min-height: 0; overflow: hidden; position: relative;
+    mask-image: linear-gradient(transparent, #000 18%, #000 75%, transparent); }
+  .lyrics .inner { transition: transform .5s ease; }
+  .lyrics p { margin: 0; padding: .28em 0; font-size: 1.25vw; color: #ffffff47; transition: color .3s, transform .3s; transform-origin: left; }
+  .lyrics p.on { color: var(--text); transform: scale(1.06); font-weight: 700; }
+  .lyrics.plain p { color: #ffffffb0; font-size: 1.05vw; }
+  .lyrics .none { color: var(--muted); font-size: 1vw; }
+  .next h3 { margin: 0 0 8px; font-size: .95vw; color: var(--muted); font-weight: 700; }
+  .next ol { margin: 0; padding: 0; list-style: none; }
+  .next li { display: flex; gap: 10px; padding: 5px 0; font-size: .95vw; border-bottom: 1px solid #ffffff12; }
+  .next li span:first-child { color: var(--muted); width: 1.4em; text-align: right; flex: none; }
+  .next li .t { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .next li .w { color: var(--sun); flex: none; font-size: .8vw; }
+
+  .toasts { position: fixed; right: calc(30vw + 20px); top: 18px; display: flex; flex-direction: column; gap: 8px; z-index: 5; align-items: flex-end; }
+  .toast { background: #000c; border-left: 4px solid var(--pink); padding: 9px 14px; border-radius: 10px; font-size: .95vw;
+    animation: rise .3s ease-out; max-width: 38vw; }
+  .hint { position: fixed; left: 18px; bottom: 14px; color: #ffffff70; font-size: .8vw; z-index: 4; }
+
+  /* sidebar off: the video takes the whole window, a small strip says what's playing */
+  body.side-off .stage { grid-template-columns: minmax(0, 1fr); }
+  body.side-off aside { display: none; }
+  body.side-off .toasts { right: 20px; }
+  .mini { position: fixed; left: 22px; bottom: 22px; z-index: 4; display: none; align-items: center; gap: 14px;
+    max-width: 46vw; padding: 10px 18px 10px 10px; border-radius: 16px; background: #000000a8; backdrop-filter: blur(8px); }
+  body.side-off .mini.has-song { display: flex; }
+  body.side-off .card { bottom: 120px; }
+  body.side-off .hint { display: none; }
+  .mini img { width: 56px; height: 56px; border-radius: 10px; object-fit: cover; }
+  .mini b { display: block; font-size: 1.05vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mini small { color: var(--muted); font-size: .8vw; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mini .line { height: 3px; background: #ffffff26; border-radius: 3px; margin-top: 7px; overflow: hidden; }
+  .mini .line div { height: 100%; width: 0; background: var(--sun); }
+  .modes { position: fixed; top: 16px; left: 16px; z-index: 6; display: flex; gap: 4px; padding: 4px; border-radius: 999px;
+    background: #000000b0; opacity: 0; transition: opacity .3s; }
+  body.mouse .modes { opacity: 1; }
+  .modes button { border: 0; background: none; color: var(--muted); font: 700 13px var(--body); padding: 6px 12px;
+    border-radius: 999px; cursor: pointer; }
+  .modes button[aria-pressed="true"] { background: var(--pink); color: #23062F; }
+</style>
+</head>
+<body>
+<div class="stage">
+  <main class="screen" id="screen">
+    <div class="art" id="art"></div>
+    <div class="art-front" id="artFront"></div>
+    <div class="player" id="music"></div>
+    <div class="panel-video hidden" id="panelWrap"><div class="player" id="panelVideo"></div>
+      <video class="player hidden" id="panelFile" autoplay playsinline></video>
+      <img class="player hidden" id="panelImg" alt="" style="object-fit: contain">
+      <iframe class="player hidden" id="panelSite" title="Website" referrerpolicy="no-referrer"
+              sandbox="allow-scripts allow-same-origin allow-popups allow-presentation"></iframe></div>
+    <span class="panel-tag hidden" id="panelTag"></span>
+    <div class="sidecard hidden" id="side"><img id="sideImg" alt=""><h2 id="sideTitle"></h2><p id="sideText"></p>
+      <div class="who" id="sideWho"></div></div>
+    <div class="card hidden" id="card"><img id="cardImg" alt=""><div><h2 id="cardTitle"></h2><p id="cardText"></p><div class="who" id="cardWho"></div></div></div>
+    <div class="idle" id="idle"><h1 id="idleName">Music bot</h1><p id="idleHint">Say the wake word or type .play to start the music</p></div>
+  </main>
+  <aside>
+    <div class="now"><small id="nowLabel">NOW PLAYING</small><h2 id="nowTitle">—</h2><div class="by" id="nowBy"></div>
+      <div class="bar"><span id="el">0:00</span><div class="track"><div class="fill" id="fill"></div></div><span id="du">0:00</span></div></div>
+    <div class="lyrics" id="lyrics"><div class="inner" id="lyricsInner"></div></div>
+    <div class="next"><h3>Up next</h3><ol id="next"></ol></div>
+  </aside>
+</div>
+<div class="toasts" id="toasts"></div>
+<div class="mini" id="mini"><img id="miniArt" alt=""><div style="min-width:0"><b id="miniTitle"></b><small id="miniBy"></small>
+  <div class="line"><div id="miniFill"></div></div></div></div>
+<div class="modes" role="group" aria-label="Sidebar">
+  <button data-mode="side" title="Always show the sidebar">Sidebar</button>
+  <button data-mode="auto" title="Show the sidebar only when there are lyrics">Auto</button>
+  <button data-mode="mini" title="Just the video and a small now-playing strip">Minimal</button>
+  <button id="ytSignIn" class="hidden" title="Sign in so YouTube videos use your account (Premium: no ads)">Sign in to YouTube</button>
+</div>
+<div class="hint" id="hint"></div>
+<script src="https://www.youtube.com/iframe_api"></script>
+<script>
+const KEY = "{{PAGE_KEY}}";
+const $ = id => document.getElementById(id);
+let state = null, guild = null, fetchedAt = 0, music = null, panelPlayer = null, ytReady = false;
+let songId = null, panelId = null, lyricsFor = null, lyrics = {}, seenEvents = 0, embedBlocked = false;
+let mode = "auto";
+try { mode = localStorage.getItem("sidebar") || "auto"; } catch {}
+const hasLyrics = () => !!((lyrics.lines && lyrics.lines.length) || lyrics.text);
+function applyMode() {
+  const side = mode === "side" || (mode === "auto" && hasLyrics());
+  document.body.classList.toggle("side-off", !side);
+  document.querySelectorAll(".modes button").forEach(b => b.setAttribute("aria-pressed", b.dataset.mode === mode));
+}
+function setMode(m) { mode = m; try { localStorage.setItem("sidebar", m); } catch {} applyMode(); }
+document.querySelectorAll(".modes button").forEach(b => b.onclick = () => setMode(b.dataset.mode));
+document.addEventListener("keydown", e => {  // S cycles: Sidebar -> Auto -> Minimal
+  if (e.key.toLowerCase() === "s") setMode({ side: "auto", auto: "mini", mini: "side" }[mode]);
+});
+let mouseTimer;
+document.addEventListener("mousemove", () => {  // the mode buttons only show while you're moving the mouse
+  document.body.classList.add("mouse"); clearTimeout(mouseTimer);
+  mouseTimer = setTimeout(() => document.body.classList.remove("mouse"), 2500);
+});
+applyMode();
+
+async function api(path, body) {
+  try {
+    const r = await fetch(path, { method: body ? "POST" : "GET", headers: { "X-Key": KEY, "Content-Type": "application/json" },
+                                  body: body ? JSON.stringify(body) : undefined });
+    return await r.json();
+  } catch { return {}; }
+}
+document.getElementById("cardImg").onerror = e => e.target.classList.add("hidden");  // a dead image link: no empty box
+const clock = s => { s = Math.max(0, Math.floor(s || 0)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
+  return (h ? `${h}:${String(m).padStart(2, "0")}` : `${m}`) + `:${String(s % 60).padStart(2, "0")}`; };
+const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag); Object.assign(e, props); e.append(...kids); return e; };
+function elapsedNow() {
+  const p = guild && guild.playing;
+  if (!p) return 0;
+  return Math.min(p.duration || 1e9, p.elapsed + (p.paused ? 0 : (performance.now() - fetchedAt) / 1000));
+}
+
+window.onYouTubeIframeAPIReady = () => {
+  ytReady = true;
+  music = new YT.Player("music", { playerVars: { autoplay: 1, mute: 1, controls: 0, rel: 0, modestbranding: 1, playsinline: 1,
+                                                 disablekb: 1, origin: location.origin },
+    events: { onError: () => { embedBlocked = true; showArt(true); } } });
+  panelPlayer = new YT.Player("panelVideo", { playerVars: { autoplay: 1, controls: 1, rel: 0, modestbranding: 1, playsinline: 1,
+                                                            origin: location.origin },
+    events: { onStateChange: e => { if (e.data === YT.PlayerState.ENDED) closePanel(); },
+              onError: () => playThroughApp() } });  // e.g. 150: the owner blocks other websites
+};
+
+function showArt(on) {  // the album art (blurred backdrop + cover) when there's no video to show
+  $("art").classList.toggle("hidden", !on); $("artFront").classList.toggle("hidden", !on);
+  $("music").classList.toggle("hidden", on);
+}
+
+// In the Electron window (stage-shell), AI videos play on the real youtube.com page laid over the video area,
+// so videos whose owners block embedding still play in full quality. Elsewhere: YouTube's embed + the app stream.
+const shellHost = window.host || null;  // the Electron window's bridge (stage-shell/preload.js)
+const screenRect = () => { const r = $("panelWrap").getBoundingClientRect();
+  return { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) }; };
+async function showSignIn() {  // Electron window only: a button to sign in to YouTube (remembered)
+  const signedIn = await shellHost.youtubeSignedIn();
+  const b = $("ytSignIn");
+  b.classList.remove("hidden");
+  b.textContent = signedIn ? "✓ Signed in to YouTube" : "Sign in to YouTube";
+}
+if (shellHost) {
+  showSignIn();
+  $("ytSignIn").onclick = async () => { await shellHost.signInToYouTube(); setTimeout(showSignIn, 1500); };
+  window.addEventListener("focus", showSignIn);  // refresh after the sign-in window closes
+  // window resizes, maximize/restore and the sidebar moving all change where the video goes; rAF waits for layout
+  const fit = () => requestAnimationFrame(() => { if (panelId) shellHost.setVideoBounds(screenRect()); });
+  new ResizeObserver(fit).observe(document.getElementById("panelWrap"));
+  window.addEventListener("resize", fit);
+  shellHost.onRefit && shellHost.onRefit(fit);
+  shellHost.onVideoEnded(() => closePanel());
+}
+
+function playThroughApp() {
+  // YouTube refused to embed it: stream it through the app instead (starts after YouTube's ~10 s wait)
+  if (!panelId) return;
+  $("panelVideo").classList.add("hidden");
+  const v = $("panelFile");
+  v.classList.remove("hidden");
+  v.src = `/video?id=${encodeURIComponent(panelId)}&k=${encodeURIComponent(KEY)}`;
+  $("panelTag").dataset.title = $("panelTag").textContent;
+  $("panelTag").textContent = "⏳ Loading the video…";
+  v.onplaying = () => { $("panelTag").textContent = $("panelTag").dataset.title; };
+  v.onended = closePanel;
+  v.onerror = () => { $("panelTag").textContent = "This video can't be played here"; };
+}
+
+function stopFileVideo() {
+  const v = $("panelFile");
+  v.pause(); v.removeAttribute("src"); v.load();  // also ends the download in the app
+  v.classList.add("hidden"); $("panelVideo").classList.remove("hidden");
+}
+
+async function closePanel() {  // a panel video ended: take it down and let the music continue
+  if (!guild) return;
+  await api("/api/action", { guild: guild.id, action: "clear_panel" });
+  if (guild.panel && guild.panel.paused_music) await api("/api/action", { guild: guild.id, action: "resume" });
+}
+
+function syncMusic(p) {
+  if (!ytReady || !music || !music.loadVideoById) return;
+  if (!p) { if (songId) { music.stopVideo(); songId = null; } return; }
+  if (p.id !== songId) {
+    songId = p.id; embedBlocked = false; showArt(false);
+    music.loadVideoById({ videoId: p.id, startSeconds: elapsedNow() }); music.mute();
+    return;
+  }
+  if (embedBlocked) return;
+  const want = elapsedNow(), have = music.getCurrentTime ? music.getCurrentTime() : want;
+  if (p.paused || (guild.panel && guild.panel.pauses)) { music.pauseVideo(); return; }
+  if (music.getPlayerState && music.getPlayerState() !== YT.PlayerState.PLAYING) music.playVideo();
+  if (Math.abs(have - want) > 1.2) music.seekTo(want, true);  // keep the video in step with the bot's audio
+}
+
+let lastCmd = 0;  // the bot's newest seek / volume command for what's on screen (each runs once)
+
+function closeShown() {  // take the video or website down
+  panelId = null; stopFileVideo();
+  if (shellHost) shellHost.hideVideo();
+  if (panelPlayer && panelPlayer.stopVideo) panelPlayer.stopVideo();
+  $("panelSite").src = "about:blank"; $("panelSite").classList.add("hidden");
+}
+
+function runCmd(c) {  // ".seek 1:23", "adelántale 30", volume while a video is on
+  if (shellHost) return shellHost.videoCmd(c);
+  const f = $("panelFile"), fileOn = !f.classList.contains("hidden");
+  const now = fileOn ? f.currentTime : (panelPlayer && panelPlayer.getCurrentTime ? panelPlayer.getCurrentTime() : 0);
+  const to = c.seek != null ? c.seek : c.by != null ? Math.max(0, now + c.by) : null;
+  if (to != null) fileOn ? (f.currentTime = to) : panelPlayer.seekTo(to, true);
+  if (c.volume != null) fileOn ? (f.volume = c.volume / 100) : panelPlayer.setVolume(c.volume);
+}
+
+function showPanel(panel) {
+  const kind = panel && panel.kind, video = kind === "video", site = kind === "site", image = kind === "image";
+  const card = kind === "card", key = video ? panel.id : site ? panel.url : null;  // what the video area shows
+  $("panelWrap").classList.toggle("hidden", !(video || site || image));
+  $("panelTag").classList.toggle("hidden", !(video || site || image));
+  $("card").classList.toggle("hidden", !card);
+  $("panelImg").classList.toggle("hidden", !image);
+  if (image && $("panelImg").getAttribute("src") !== panel.image) $("panelImg").src = panel.image;
+  if (video || site || image) {
+    const icon = video ? "📺" : site ? "🌐" : "🖼️";
+    $("panelTag").textContent = `${icon} ${panel.title || panel.url || ""}${panel.by ? "  ·  " + panel.by : ""}`;
+  }
+  if (key && key !== panelId) {
+    if (panelId) closeShown();
+    lastCmd = (panel.cmd && panel.cmd.n) || 0;  // commands from before it was shown don't apply
+    if (shellHost) {
+      panelId = key; video ? shellHost.showVideo(panel.id, screenRect()) : shellHost.showSite(panel.url, screenRect());
+    } else if (site) {  // a normal browser: many sites refuse to show inside another page; the app window shows all
+      panelId = key; $("panelVideo").classList.add("hidden");
+      $("panelSite").classList.remove("hidden"); $("panelSite").src = panel.url;
+    } else if (ytReady && panelPlayer.loadVideoById) {
+      stopFileVideo(); panelId = key; panelPlayer.loadVideoById(panel.id); panelPlayer.unMute();
+    }
+  }
+  if (!key && panelId) closeShown();
+  const side = key && panel.side && Date.now() / 1000 - panel.side.at < 120 ? panel.side : null;
+  $("panelWrap").classList.toggle("narrow", !!side);
+  $("side").classList.toggle("hidden", !side);
+  if (side) {
+    $("sideTitle").textContent = side.title || ""; $("sideText").textContent = side.text || "";
+    $("sideImg").classList.toggle("hidden", !side.image);
+    if (side.image && $("sideImg").getAttribute("src") !== side.image) $("sideImg").src = side.image;
+    $("sideWho").textContent = side.by ? `asked by ${side.by}` : "";
+  }
+  if (key && key === panelId && panel.cmd && panel.cmd.n > lastCmd) { lastCmd = panel.cmd.n; runCmd(panel.cmd); }
+  if (card) {
+    $("cardTitle").textContent = panel.title || "";
+    $("cardText").textContent = panel.text || "";
+    $("cardImg").classList.toggle("hidden", !panel.image);
+    if (panel.image) $("cardImg").src = panel.image;
+    $("cardWho").textContent = panel.by ? `asked by ${panel.by}` : "";
+  }
+}
+
+async function loadLyrics(id) {
+  lyricsFor = id; lyrics = {};
+  const box = $("lyricsInner"); box.replaceChildren(el("p", { className: "none", textContent: "Looking for lyrics…" }));
+  const got = await api(`/api/lyrics?id=${encodeURIComponent(id)}`);
+  if (lyricsFor !== id) return;  // the song changed meanwhile
+  lyrics = got || {};
+  $("lyrics").classList.toggle("plain", !lyrics.lines);
+  const lines = lyrics.lines ? lyrics.lines.map(l => l.text) : (lyrics.text || "").split("\n");
+  box.replaceChildren(...(lines.filter(Boolean).length ? lines.map(t => el("p", { textContent: t || " " }))
+                                                         : [el("p", { className: "none", textContent: "No lyrics for this one." })]));
+  applyMode();
+}
+
+function tickLyrics() {
+  const box = $("lyricsInner"), ps = box.children;
+  if (!ps.length || !guild || !guild.playing) return;
+  let i;
+  if (lyrics.lines) {  // timed: light the current line
+    const ms = elapsedNow() * 1000;
+    i = lyrics.lines.findLastIndex(l => l.t <= ms);
+    [...ps].forEach((p, k) => p.classList.toggle("on", k === i));
+  } else {  // plain: scroll along with the song
+    i = Math.floor((elapsedNow() / (guild.playing.duration || 200)) * ps.length);
+  }
+  const target = ps[Math.max(0, Math.min(i, ps.length - 1))];
+  box.style.transform = `translateY(${-(target.offsetTop - $("lyrics").clientHeight * 0.38)}px)`;
+}
+
+function render(s) {
+  state = s; fetchedAt = performance.now();
+  const gs = (s.state && s.state.guilds) || [];
+  guild = gs.find(g => g.playing) || gs[0] || null;
+  const p = guild && guild.playing, user = s.state && s.state.user ? s.state.user.split("#")[0] : "Music bot";
+  $("idle").classList.toggle("hidden", !!p || !!(guild && guild.panel));
+  $("idleName").textContent = user;
+  $("idleHint").textContent = !s.running ? "The bot is off" : "Say the wake word, tap 🎤 Talk, or type .play";
+  if (p) {
+    $("nowLabel").textContent = p.paused ? "PAUSED" : "NOW PLAYING";
+    $("nowTitle").textContent = p.title;
+    $("nowBy").textContent = [p.channel, p.requested_by ? `requested by ${p.requested_by}` : ""].filter(Boolean).join("  ·  ");
+    $("art").style.backgroundImage = $("artFront").style.backgroundImage = p.thumb ? `url("${p.thumb}")` : "";
+    if (p.id && p.id !== lyricsFor) loadLyrics(p.id);
+    $("miniTitle").textContent = p.title;
+    const nxt = guild.queue && guild.queue[0];
+    $("miniBy").textContent = [p.channel, nxt ? `next: ${nxt.title || nxt.text}` : ""].filter(Boolean).join("  ·  ");
+    if (p.thumb) $("miniArt").src = p.thumb;
+  } else {
+    $("nowTitle").textContent = "Nothing playing"; $("nowBy").textContent = ""; $("lyricsInner").replaceChildren();
+    lyricsFor = null; $("fill").style.width = "0";
+  }
+  $("mini").classList.toggle("has-song", !!p);
+  syncMusic(p);
+  showPanel(guild && guild.panel);
+  const q = (guild && guild.queue) || [];
+  $("next").replaceChildren(...(q.length ? q.slice(0, 5).map((it, i) => el("li", {},
+      el("span", { textContent: i + 1 }), el("span", { className: "t", textContent: it.title || it.text }),
+      el("span", { className: "w", textContent: it.by || "" })))
+    : [el("li", {}, el("span", { className: "t", textContent: "Queue is empty" }))]));
+  for (const ev of (guild && guild.events) || []) {  // activity feed: new events pop up for a few seconds
+    if (ev.t <= seenEvents) continue;
+    seenEvents = ev.t;
+    if (Date.now() / 1000 - ev.t > 20) continue;  // old news when the window opens
+    const t = el("div", { className: "toast", textContent: ev.text });
+    $("toasts").prepend(t); setTimeout(() => t.remove(), 6500);
+  }
+  $("hint").textContent = guild && guild.channel ? `🔈 ${guild.channel}` : "";
+}
+
+function tickBar() {
+  const p = guild && guild.playing;
+  if (!p || !p.duration) return;
+  const at = elapsedNow();
+  $("el").textContent = clock(at); $("du").textContent = clock(p.duration);
+  $("fill").style.width = $("miniFill").style.width = `${(at / p.duration) * 100}%`;
+}
+setInterval(() => { tickBar(); tickLyrics(); }, 250);
+async function poll() { const s = await api("/api/status?stage=1");  // stage=1: tells the bot this window is open if (s && s.running !== undefined) render(s); }
+setInterval(poll, 1000); poll();
+</script>
+</body>
+</html>

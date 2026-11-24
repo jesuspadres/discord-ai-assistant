@@ -1,0 +1,13 @@
+# for bot_voice.py, in its own venv (.venv-voice): py-cord and discord.py both install as `discord`
+# shortcut: unmerged py-cord PR that adds DAVE voice *receive*; switch to a py-cord release once it's merged
+py-cord[voice] @ git+https://github.com/Pycord-Development/pycord@refs/pull/3159/head
+davey==0.1.7
+sherpa-onnx
+sentencepiece
+numpy
+yt-dlp[default]
+keyring
+ytmusicapi
+shazamio
+piper-tts
+ddgs  # free web / news / image search for the AI

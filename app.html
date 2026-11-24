@@ -1,0 +1,505 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Music bot</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=Bagel+Fat+One&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --night: #1C1442;   /* background */
+    --plum: #2A1F5C;    /* panels */
+    --plum-2: #372A73;  /* inputs, hover */
+    --pink: #FF4FA3;    /* actions */
+    --sun: #FFC94A;     /* progress, highlights */
+    --text: #EFE9FF;
+    --muted: #A79BD8;
+    --danger: #FF7A7A;
+    --radius-lg: 22px;
+    --radius-sm: 10px;
+    --display: "Bagel Fat One", "Arial Rounded MT Bold", system-ui, sans-serif;
+    --body: "Atkinson Hyperlegible", "Segoe UI", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--night); color: var(--text); font: 15px/1.5 var(--body); }
+  button, input, textarea, select { font: inherit; color: inherit; }
+  :focus-visible { outline: 3px solid var(--sun); outline-offset: 2px; }
+  a { color: inherit; }
+
+  .top { display: flex; align-items: center; gap: 16px; padding: 18px 28px; }
+  .brand { font: 34px/1 var(--display); letter-spacing: .5px; margin: 0; }
+  .state { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #6B5FA8; }
+  .dot.on { background: #5BE49B; box-shadow: 0 0 0 4px #5BE49B33; }
+  .dot.wait { background: var(--sun); }
+  .spacer { flex: 1; }
+  .mode { display: inline-flex; background: var(--plum); border-radius: 999px; padding: 4px; }
+  .mode button { border: 0; background: none; padding: 6px 14px; border-radius: 999px; cursor: pointer; color: var(--muted); }
+  .mode button[aria-pressed="true"] { background: var(--plum-2); color: var(--text); }
+  .mode button:disabled { cursor: default; opacity: .6; }
+  .btn { border: 0; border-radius: 999px; padding: 9px 20px; cursor: pointer; background: var(--plum-2); }
+  .btn:hover { filter: brightness(1.15); }
+  .btn.go { background: var(--pink); color: #23062F; font-weight: 700; }
+  .btn.quiet { background: none; color: var(--muted); padding: 6px 10px; }
+  .btn:disabled { opacity: .5; cursor: default; filter: none; }
+
+  .banner { margin: 0 28px 12px; padding: 12px 16px; border-radius: var(--radius-sm); background: #4A1D46; color: #FFD6E8; }
+  .banner[hidden] { display: none; }
+
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 24px; padding: 0 28px 28px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  section, aside > div { background: var(--plum); border-radius: var(--radius-lg); padding: 22px; }
+  aside { display: flex; flex-direction: column; gap: 24px; }
+  h2 { font-size: 17px; margin: 0 0 14px; }
+
+  /* the one loud thing: a record that spins while music plays */
+  .stage { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 28px; align-items: center; }
+  @media (max-width: 640px) { .stage { grid-template-columns: 1fr; justify-items: center; } }
+  .vinyl { width: 220px; aspect-ratio: 1; border-radius: 50%; position: relative;
+    background: repeating-radial-gradient(circle, #120C2C 0 2px, #1A1240 2px 4px);
+    box-shadow: 0 18px 40px #0007, inset 0 0 0 6px #0E0A24; }
+  .vinyl::after { content: ""; position: absolute; inset: 0; border-radius: 50%;
+    background: conic-gradient(from 30deg, #fff0 0 40deg, #ffffff14 60deg, #fff0 80deg 220deg, #ffffff10 240deg, #fff0 260deg); }
+  .label { position: absolute; inset: 31%; border-radius: 50%; background: var(--pink) center/cover no-repeat;
+    box-shadow: 0 0 0 4px var(--sun); }
+  .label::after { content: ""; position: absolute; inset: 44%; border-radius: 50%; background: var(--night); }
+  .vinyl.spin { animation: spin 3.2s linear infinite; }
+  .vinyl.spin.paused { animation-play-state: paused; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .vinyl.spin { animation: none; } }
+
+  .song { font: 28px/1.15 var(--display); margin: 0 0 6px; overflow-wrap: anywhere;
+    display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+  .song a { text-decoration: none; }
+  .song a:hover { text-decoration: underline; text-decoration-thickness: 2px; }
+  .by { color: var(--muted); margin: 0 0 18px; }
+  .bar { display: flex; align-items: center; gap: 12px; font-variant-numeric: tabular-nums; color: var(--muted); }
+  .track { flex: 1; height: 8px; border-radius: 99px; background: #ffffff1c; overflow: hidden; }
+  .fill { height: 100%; width: 0; background: var(--sun); border-radius: 99px; }
+  .controls { display: flex; align-items: center; gap: 10px; margin-top: 18px; flex-wrap: wrap; }
+  .round { width: 46px; height: 46px; border-radius: 50%; border: 0; background: var(--plum-2); cursor: pointer;
+    display: grid; place-items: center; }
+  .round.big { width: 58px; height: 58px; background: var(--pink); color: #23062F; }
+  .round:hover { filter: brightness(1.15); }
+  .round svg { width: 22px; height: 22px; fill: currentColor; }
+  .vol { display: flex; align-items: center; gap: 10px; margin-top: 16px; color: var(--muted); }
+  .vol input[type=range] { width: 200px; }
+  .vol span { white-space: nowrap; }
+  input[type=range] { accent-color: var(--sun); width: 130px; }
+  .empty { color: var(--muted); }
+  .where { color: var(--muted); font-size: 13px; margin-top: 16px; }
+  .servers { display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap; }
+
+  .queue { margin-top: 24px; }
+  .add { display: flex; gap: 8px; margin-bottom: 12px; }
+  .field { width: 100%; background: var(--plum-2); border: 2px solid transparent; border-radius: var(--radius-sm); padding: 9px 12px; }
+  .field:focus { border-color: var(--sun); outline: none; }
+  ol { list-style: none; padding: 0; margin: 0; max-height: 330px; overflow: auto; }
+  li.item { display: flex; align-items: center; gap: 10px; padding: 8px 6px; border-radius: var(--radius-sm); }
+  li.item:hover { background: #ffffff0a; }
+  .pos { width: 26px; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
+  .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .name.raw { color: var(--muted); }
+  .icon { border: 0; background: none; color: var(--muted); cursor: pointer; width: 30px; height: 30px; border-radius: 8px; }
+  .icon:hover { background: var(--plum-2); color: var(--text); }
+  .queue-foot { display: flex; justify-content: space-between; align-items: center; margin-top: 10px; color: var(--muted); }
+
+  label.row { display: block; margin-bottom: 14px; }
+  label.row > span { display: block; font-weight: 700; margin-bottom: 4px; }
+  .hint { color: var(--muted); font-size: 13px; }
+  label.row > .range-ends { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; font-weight: 400; }
+  input[type=range].wide-range { width: 100%; }
+  .phrases { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+  .phrase { display: flex; gap: 6px; }
+  .saved { color: #5BE49B; margin-left: 10px; }
+  .check { display: flex; align-items: center; gap: 10px; font-weight: 700; cursor: pointer; }
+  .check input { width: 20px; height: 20px; accent-color: var(--pink); }
+  textarea.field { resize: vertical; }
+  #aiMsg.saved, #aiMsg.err { margin-left: 0; }
+  .err { color: var(--danger); }
+  details { margin: 0 28px 28px; background: var(--plum); border-radius: var(--radius-lg); padding: 14px 22px; }
+  summary { cursor: pointer; font-weight: 700; }
+  pre { white-space: pre-wrap; font: 12px/1.5 Consolas, monospace; color: var(--muted); max-height: 260px; overflow: auto; }
+  .toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); background: var(--text); color: var(--night);
+    padding: 10px 18px; border-radius: 999px; font-weight: 700; }
+  .toast[hidden] { display: none; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1 class="brand" id="brand">Music bot</h1>
+  <div class="state"><span class="dot" id="dot"></span><span id="stateText">Off</span></div>
+  <div class="spacer"></div>
+  <div class="mode" role="group" aria-label="What to start">
+    <button id="modeMusic" aria-pressed="true">Music</button>
+    <button id="modeVoice" aria-pressed="false">Music + voice</button>
+  </div>
+  <button class="btn" id="stageBtn" title="A big window for sharing your screen in Discord">📺 Stream view</button>
+  <button class="btn go" id="power">Start bot</button>
+</header>
+<p class="banner" id="banner" hidden></p>
+
+<main>
+  <div>
+    <section aria-label="Now playing">
+      <div class="servers" id="servers"></div>
+      <div class="stage">
+        <div class="vinyl" id="vinyl"><div class="label" id="labelArt"></div></div>
+        <div>
+          <p class="song" id="song">Nothing playing</p>
+          <p class="by" id="by">Start the bot, then type <b>.play</b> and a song in Discord.</p>
+          <div class="bar" id="bar" hidden>
+            <span id="elapsed">0:00</span><div class="track"><div class="fill" id="fill"></div></div><span id="total">0:00</span>
+          </div>
+          <div class="controls" id="controls" hidden>
+            <button class="round big" id="toggle" aria-label="Pause"><svg viewBox="0 0 24 24" id="toggleIcon"></svg></button>
+            <button class="round" data-act="skip" aria-label="Skip to next song"><svg viewBox="0 0 24 24"><path d="M5 5v14l10-7zM16 5h3v14h-3z"/></svg></button>
+            <button class="round" data-act="shuffle" aria-label="Shuffle the queue"><svg viewBox="0 0 24 24"><path d="M14 4h6v6l-2.2-2.2-4.1 4.1-1.4-1.4 4.1-4.1zM4 18.6 17.8 4.8l1.4 1.4L5.4 20zM14 20v-2h2.8l-3.1-3.1 1.4-1.4 3.1 3.1V14h2v6z"/></svg></button>
+            <button class="round" data-act="stop" aria-label="Stop the music and clear the queue"><svg viewBox="0 0 24 24"><path d="M6 6h12v12H6z"/></svg></button>
+          </div>
+          <label class="vol" id="volRow" hidden><span>🔊 Bot volume</span>
+            <input type="range" id="volume" min="0" max="200" step="5" aria-label="Bot volume"><span id="volText"></span></label>
+          <p class="where"><span id="where"></span> <button class="btn quiet" id="leave" hidden>Leave channel</button></p>
+        </div>
+      </div>
+
+      <div class="queue">
+        <h2>Up next</h2>
+        <form class="add" id="addForm">
+          <label class="sr" for="addInput">Song name or link</label>
+          <input class="field" id="addInput" placeholder="Add a song, YouTube link or Spotify link" autocomplete="off">
+          <button class="btn go" type="submit">Add</button>
+        </form>
+        <ol id="queue"></ol>
+        <div class="queue-foot"><span id="queueCount"></span><button class="btn quiet" id="clearQueue">Clear queue</button></div>
+      </div>
+    </section>
+  </div>
+
+  <aside>
+    <div>
+      <h2>Settings</h2>
+      <form id="settingsForm">
+        <label class="row"><span>Command prefix</span>
+          <input class="field" name="prefix" maxlength="5" required>
+          <span class="hint">What commands start with in Discord, like <b>.play</b></span></label>
+        <div class="row" style="margin-bottom:14px">
+          <span style="display:block;font-weight:700;margin-bottom:4px">Reply phrases</span>
+          <span class="hint">Every bot message starts with one of these, picked at random.</span>
+          <div class="phrases" id="phrases" style="margin-top:8px"></div>
+          <button class="btn quiet" type="button" id="addPhrase">+ Add phrase</button>
+        </div>
+        <label class="row"><span>Starting volume <span id="defVolText" class="hint"></span></span>
+          <input type="range" class="wide-range" name="volume" min="0" max="200" step="5"></label>
+        <label class="row"><span>Song card updates every <span id="refreshText" class="hint"></span></span>
+          <input type="range" class="wide-range" name="card_refresh" min="5" max="60" step="5">
+          <span class="hint">How often the progress bar in Discord moves.</span></label>
+        <h2 style="margin-top:22px">Voice commands</h2>
+        <p class="hint" style="margin-top:-8px" id="voiceNote">Used when started as Music + voice.</p>
+        <label class="row"><span>Wake word</span>
+          <input class="field" name="wake_word" maxlength="40" required>
+          <span class="hint">English-sounding words work best, like "hey pancake".</span></label>
+        <label class="row"><span>Wake word sensitivity</span>
+          <input type="range" class="wide-range" name="wake_threshold" min="0.05" max="0.5" step="0.01" style="direction:rtl">
+          <span class="range-ends"><span>Fewer false alarms</span><span>Hears you more easily</span></span></label>
+        <label class="row"><span>Pause that ends a command <span id="silenceText" class="hint"></span></span>
+          <input type="range" class="wide-range" name="end_silence" min="0.3" max="3" step="0.1"></label>
+        <h2 style="margin-top:22px">AI assistant</h2>
+        <label class="check"><input type="checkbox" name="ai_enabled"> Let people talk to the bot</label>
+        <p class="hint" style="margin:4px 0 14px">@mention it or use <b>.ai</b> in Discord, or say anything after the wake word.
+          It can build playlists from a song or a vibe, find songs from lyrics or a description, and identify a song you play.</p>
+        <label class="row"><span>Model</span>
+          <input class="field" name="ai_model" maxlength="100" required></label>
+        <label class="row"><span>API address</span>
+          <input class="field" name="ai_base_url" required>
+          <span class="hint">Any OpenAI-compatible service.</span></label>
+        <label class="check"><input type="checkbox" name="tts_enabled"> Say AI replies out loud</label>
+        <p class="hint" style="margin:4px 0 14px">A free voice on this PC speaks in the voice channel; the music pauses for it.
+          Also a button on the bot's panel.</p>
+        <label class="row"><span>Voice</span>
+          <select class="field" name="tts_voice"><option value="ald">Ald (male, Mexican)</option><option value="claude">Claude (Mexican)</option></select></label>
+        <label class="row"><span>Speaking speed <span id="ttsSpeedText" class="hint"></span></span>
+          <input type="range" class="wide-range" name="tts_speed" min="0.7" max="2" step="0.05"></label>
+        <label class="row"><span>🔊 Voice volume <span id="ttsVolText" class="hint"></span></span>
+          <input type="range" class="wide-range" name="tts_volume" min="0.2" max="2" step="0.05">
+          <span class="hint">How loud the bot talks. Separate from the music volume.</span></label>
+        <label class="row"><span>Personality</span>
+          <textarea class="field" name="ai_personality" rows="2" maxlength="500" placeholder="Talk like a Mexican radio DJ, keep it short"></textarea></label>
+        <button class="btn go" type="submit">Save settings</button>
+        <button class="btn quiet" type="button" id="resetSettings">Reset to defaults</button>
+        <span id="settingsMsg"></span>
+      </form>
+    </div>
+    <div>
+      <h2>Bot token</h2>
+      <p class="hint" id="tokenState" style="margin-top:-6px"></p>
+      <form id="tokenForm">
+        <label class="sr" for="token">New bot token</label>
+        <input class="field" id="token" type="password" placeholder="Paste a new token" autocomplete="off">
+        <button class="btn" type="submit" style="margin-top:8px">Save token</button><span id="tokenMsg"></span>
+      </form>
+      <p class="hint">Saved in Windows Credential Manager, never in a file. Restart the bot to use a new one.</p>
+    </div>
+    <div>
+      <h2>AI API key</h2>
+      <p class="hint" id="aiKeyState" style="margin-top:-6px"></p>
+      <form id="aiKeyForm">
+        <label class="sr" for="aiKey">AI API key</label>
+        <input class="field" id="aiKey" type="password" placeholder="Paste your API key" autocomplete="off">
+        <button class="btn" type="submit" style="margin-top:8px">Save key</button>
+        <button class="btn" type="button" id="aiTest" style="margin-top:8px">Test connection</button>
+      </form>
+      <p id="aiMsg" class="hint"></p>
+    </div>
+  </aside>
+</main>
+
+<details id="logBox"><summary>Activity log</summary><pre id="log"></pre></details>
+<div class="toast" id="toast" role="status" hidden></div>
+<!-- current settings + defaults, filled in by the app when it serves this page -->
+<script type="application/json" id="boot">{{BOOT}}</script>
+
+<script>
+const KEY = "{{PAGE_KEY}}";
+const STANDALONE = KEY.startsWith("{{");  // opened as a plain file, not through the app
+let DEFAULTS = null;
+const $ = id => document.getElementById(id);
+const ICON_PAUSE = '<path d="M6 5h4v14H6zM14 5h4v14h-4z"/>', ICON_PLAY = '<path d="M7 4.5v15l12-7.5z"/>';
+let mode = "music", last = null, guildId = null, fetchedAt = 0, queueSig = "", volDragging = false, busy = false;
+
+async function api(path, body) {
+  let r;
+  try {
+    r = await fetch(path, { method: body === undefined ? "GET" : "POST", headers: { "X-Key": KEY, "Content-Type": "application/json" },
+                            body: body === undefined ? undefined : JSON.stringify(body) });
+  } catch { return { error: "The app isn't answering. Close this window and reopen Music Bot from the desktop." }; }
+  const data = await r.json().catch(() => ({ error: "No answer from the app." }));
+  if (!r.ok && !data.error) data.error = `Request failed (${r.status}).`;
+  return data;
+}
+function toast(text) { const t = $("toast"); t.textContent = text; t.hidden = false; clearTimeout(t._h); t._h = setTimeout(() => t.hidden = true, 2600); }
+function clock(s) { s = Math.max(0, Math.floor(s || 0)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
+  return (h ? `${h}:${String(m).padStart(2, "0")}` : `${m}`) + `:${String(s % 60).padStart(2, "0")}`; }
+function el(tag, attrs = {}, ...kids) { const e = document.createElement(tag); Object.assign(e, attrs); e.append(...kids); return e; }
+
+function setMode(m) {
+  mode = m; $("modeMusic").setAttribute("aria-pressed", m === "music"); $("modeVoice").setAttribute("aria-pressed", m === "voice");
+  try { localStorage.setItem("mode", m); } catch {}  // remember the last choice
+}
+let savedMode = null;
+try { savedMode = localStorage.getItem("mode"); } catch {}
+setMode(savedMode === "music" ? "music" : "voice");  // voice by default: it only loads its models on .listen
+$("modeMusic").onclick = () => setMode("music");
+$("stageBtn").onclick = () => api("/api/open_stage", {});
+$("modeVoice").onclick = () => setMode("voice");
+
+$("power").onclick = async () => {
+  busy = true; $("power").disabled = true;
+  const running = last && last.running;
+  $("power").textContent = running ? "Stopping…" : "Starting…";
+  const r = await api(running ? "/api/stop" : "/api/start", running ? {} : { mode });
+  if (r.error) { $("banner").textContent = r.error; $("banner").hidden = false; }
+  busy = false; $("power").disabled = false; poll();
+};
+
+async function act(action, extra = {}) {
+  if (!guildId) return;
+  const r = await api("/api/action", { guild: guildId, action, ...extra });
+  if (r.error) toast(r.error);
+  poll();
+}
+document.querySelectorAll("[data-act]").forEach(b => b.onclick = () => act(b.dataset.act));
+$("toggle").onclick = () => { const p = current(); if (p && p.playing) act(p.playing.paused ? "resume" : "pause"); };
+$("clearQueue").onclick = () => act("clear");
+$("leave").onclick = () => act("leave");
+$("addForm").onsubmit = async e => {
+  e.preventDefault(); const q = $("addInput").value.trim(); if (!q) return;
+  $("addInput").value = ""; toast("Adding…"); await act("add", { query: q });
+};
+let volTimer;
+$("volume").oninput = e => {
+  const v = +e.target.value;
+  volDragging = true; $("volText").textContent = v + "%"; f.volume.value = v; showRangeText();
+  clearTimeout(volTimer);
+  volTimer = setTimeout(async () => {
+    if (current()) await act("volume", { value: v });  // the song playing right now
+    await api("/api/settings", { volume: v });            // and every song after it
+    volDragging = false;
+  }, 200);
+};
+
+function current() { const gs = (last && last.state && last.state.guilds) || []; return gs.find(g => g.id === guildId) || gs[0] || null; }
+
+function render(s) {
+  last = s;
+  const st = s.state, running = s.running, connected = running && st;
+  $("dot").className = "dot" + (connected ? " on" : running ? " wait" : "");
+  $("stateText").textContent = !running ? "Off" : !st ? "Connecting to Discord…" :
+    `Online as ${st.user.split("#")[0]}${s.mode === "voice" ? " · voice on" : ""}`;
+  if (st) $("brand").textContent = st.user.split("#")[0];
+  if (!busy) { $("power").textContent = running ? "Stop bot" : "Start bot"; $("power").className = "btn" + (running ? "" : " go"); }
+  $("modeMusic").disabled = $("modeVoice").disabled = running;
+  if (running && s.mode) setMode(s.mode);
+  $("modeVoice").hidden = !s.voice_available;
+  if (!s.voice_available && mode === "voice") setMode("music");
+  $("banner").hidden = !s.exit; if (s.exit) $("banner").textContent = s.exit;
+  $("tokenState").textContent = s.has_token ? "A token is saved." : "No token saved yet. Paste it here before starting.";
+  $("aiKeyState").textContent = s.has_ai_key ? "A key is saved." : "No key yet. Get one from your AI provider (for example cheaperinference.com).";
+
+  const gs = (st && st.guilds) || [];
+  if (!gs.find(g => g.id === guildId)) guildId = gs[0] ? gs[0].id : null;
+  const servers = $("servers"); servers.replaceChildren();
+  if (gs.length > 1) gs.forEach(g => servers.append(el("button", { className: "btn" + (g.id === guildId ? " go" : ""), textContent: g.name,
+                                                                    onclick: () => { guildId = g.id; queueSig = ""; render(last); } })));
+  const g = current(), p = g && g.playing;
+  fetchedAt = performance.now();
+  $("vinyl").className = "vinyl" + (p ? " spin" + (p.paused ? " paused" : "") : "");
+  $("labelArt").style.backgroundImage = p && p.thumb ? `url("${p.thumb}")` : "";
+  const song = $("song"); song.replaceChildren();
+  if (p) song.append(el("a", { href: p.url, target: "_blank", rel: "noopener", textContent: p.title }));
+  else song.textContent = g && g.loading ? "Loading the next song…" : "Nothing playing";
+  $("by").textContent = p ? [p.channel, p.views ? `${p.views.toLocaleString()} views` : ""].filter(Boolean).join(", ") :
+    !running ? "Start the bot, then play a song from Discord." :
+    !st ? "Give it a few seconds." : `Type ${$("settingsForm").prefix.value || "."}play and a song in Discord to start.`;
+  $("bar").hidden = !(p && p.duration); $("controls").hidden = !g;
+  $("toggleIcon").innerHTML = p && !p.paused ? ICON_PAUSE : ICON_PLAY;
+  $("toggle").setAttribute("aria-label", p && !p.paused ? "Pause" : "Resume");
+  $("volRow").hidden = !running;
+  if (!volDragging) {
+    const v = g ? g.volume : +f.volume.value;
+    $("volume").value = v; $("volText").textContent = v + "%";
+  }
+  $("where").textContent = g && g.channel ? `In ${g.channel} on ${g.name}${g.listening ? ", listening for the wake word" : ""}.` : "";
+  $("leave").hidden = !(g && g.channel);
+  tickBar();
+
+  const sig = JSON.stringify(g ? [g.id, g.queue] : null);
+  if (sig !== queueSig) { queueSig = sig; renderQueue(g); }
+  $("log").textContent = (s.log || []).join("\n") || "Nothing yet.";
+}
+
+function renderQueue(g) {
+  const ol = $("queue"); ol.replaceChildren();
+  const items = g ? g.queue : [];
+  $("queueCount").textContent = !g ? "" : g.queue_len ? `${g.queue_len} song${g.queue_len > 1 ? "s" : ""}` +
+    (g.queue_len > items.length ? `, showing the first ${items.length}` : "") : "";
+  $("clearQueue").hidden = !items.length;
+  if (!items.length) { ol.append(el("li", { className: "empty", textContent: g ? "The queue is empty. Add a song above." : "The queue appears here while the bot is in a voice channel." })); return; }
+  items.forEach((it, i) => {
+    const name = el("span", { className: "name" + (it.title ? "" : " raw"), textContent: it.title || it.text, title: it.title || it.text });
+    const btn = (label, text, fn, hidden) => el("button", { className: "icon", type: "button", ariaLabel: label, title: label, textContent: text, onclick: fn, hidden });
+    ol.append(el("li", { className: "item" }, el("span", { className: "pos", textContent: i + 1 }), name,
+      btn(`Move ${it.title || it.text} up`, "↑", () => act("move", { index: i, to: i - 1 }), i === 0),
+      btn(`Move ${it.title || it.text} down`, "↓", () => act("move", { index: i, to: i + 1 }), i === items.length - 1),
+      btn(`Remove ${it.title || it.text}`, "✕", () => act("remove", { index: i }))));
+  });
+}
+
+function tickBar() {
+  const g = current(), p = g && g.playing;
+  if (!p || !p.duration) return;
+  const extra = p.paused ? 0 : (performance.now() - fetchedAt) / 1000;  // smooth between polls
+  const at = Math.min(p.duration, p.elapsed + extra);
+  $("elapsed").textContent = clock(at); $("total").textContent = clock(p.duration);
+  $("fill").style.width = `${(at / p.duration) * 100}%`;
+}
+setInterval(tickBar, 250);
+
+async function poll() {
+  const s = await api("/api/status");
+  if (s.running === undefined) {  // the app itself didn't answer
+    $("stateText").textContent = "The app stopped. Reopen it from the desktop shortcut."; $("dot").className = "dot";
+    return;
+  }
+  render(s);
+}
+if (STANDALONE) {  // nothing to talk to: say how to open it properly instead of showing a dead page
+  $("banner").textContent = "This is the app's page file on its own, so nothing here works. Open Music Bot from your desktop.";
+  $("banner").hidden = false;
+  $("stateText").textContent = "Not connected";
+} else {
+  setInterval(poll, 1500); poll();
+}
+
+/* settings */
+function phraseRow(text = "") {
+  const input = el("input", { className: "field", value: text, maxLength: 200, placeholder: "Arre pues" });
+  input.setAttribute("aria-label", "Reply phrase");
+  const row = el("div", { className: "phrase" }, input,
+    el("button", { className: "icon", type: "button", textContent: "✕", ariaLabel: "Remove this phrase", onclick: () => row.remove() }));
+  return row;
+}
+$("addPhrase").onclick = () => { const r = phraseRow(); $("phrases").append(r); r.querySelector("input").focus(); };
+const f = $("settingsForm");
+function showRangeText() {
+  $("defVolText").textContent = f.volume.value + "%";
+  $("refreshText").textContent = f.card_refresh.value + " s";
+  $("silenceText").textContent = (+f.end_silence.value).toFixed(1) + " s";
+  $("ttsSpeedText").textContent = (+f.tts_speed.value).toFixed(2) + "x";
+  $("ttsVolText").textContent = Math.round(+f.tts_volume.value * 100) + "%";
+}
+f.addEventListener("input", showRangeText);
+function fillSettings(s) {
+  for (const k of ["prefix", "volume", "card_refresh", "wake_word", "wake_threshold", "end_silence",
+                   "ai_model", "ai_base_url", "ai_personality", "tts_voice", "tts_speed", "tts_volume"]) f[k].value = s[k];
+  f.ai_enabled.checked = s.ai_enabled;
+  f.tts_enabled.checked = s.tts_enabled;
+  $("phrases").replaceChildren(...s.intros.map(phraseRow));
+  showRangeText();
+}
+async function loadSettings() {
+  let data = null;
+  try { data = JSON.parse($("boot").textContent); } catch {}  // filled in when the app served this page
+  if (!data && !STANDALONE) data = await api("/api/settings");
+  if (!data || !data.settings) return;
+  DEFAULTS = data.defaults;
+  fillSettings(data.settings);
+}
+f.onsubmit = async e => {
+  e.preventDefault();
+  const body = { prefix: f.prefix.value, wake_word: f.wake_word.value, volume: +f.volume.value, card_refresh: +f.card_refresh.value,
+                 wake_threshold: +f.wake_threshold.value, end_silence: +f.end_silence.value,
+                 ai_enabled: f.ai_enabled.checked, ai_model: f.ai_model.value, ai_base_url: f.ai_base_url.value,
+                 ai_personality: f.ai_personality.value,
+                 tts_enabled: f.tts_enabled.checked, tts_voice: f.tts_voice.value, tts_speed: +f.tts_speed.value, tts_volume: +f.tts_volume.value,
+                 intros: [...$("phrases").querySelectorAll("input")].map(i => i.value) };
+  const r = await api("/api/settings", body), msg = $("settingsMsg");
+  msg.className = r.error ? "err" : "saved";
+  msg.textContent = r.error ? " " + r.error : r.live ? " Saved and applied." : " Saved. Used next time the bot starts.";
+  if (!r.error) fillSettings(r.settings);  // show what was actually stored (trimmed, cleaned)
+};
+$("resetSettings").onclick = () => {
+  if (!DEFAULTS) return;
+  fillSettings(DEFAULTS);
+  const msg = $("settingsMsg"); msg.className = "saved"; msg.textContent = " Defaults filled in. Save settings to keep them.";
+};
+loadSettings();
+
+$("aiKeyForm").onsubmit = async e => {
+  e.preventDefault();
+  const r = await api("/api/ai_key", { key: $("aiKey").value }), msg = $("aiMsg");
+  $("aiKey").value = "";
+  msg.className = r.error ? "err" : "saved";
+  msg.textContent = r.error || "Key saved. Use Test connection to check it.";
+  poll();
+};
+$("aiTest").onclick = async () => {
+  const msg = $("aiMsg"); msg.className = "hint"; msg.textContent = "Testing… (save settings first if you changed the model)";
+  const r = await api("/api/ai_test", {});
+  msg.className = r.error ? "err" : "saved"; msg.textContent = r.error || r.ok;
+};
+
+$("tokenForm").onsubmit = async e => {
+  e.preventDefault();
+  const r = await api("/api/token", { token: $("token").value }), msg = $("tokenMsg");
+  $("token").value = "";
+  msg.className = r.error ? "err" : "saved";
+  msg.textContent = r.error ? " " + r.error : (last && last.running ? " Saved. Stop and start the bot to use it." : " Saved.");
+  poll();
+};
+</script>
+</body>
+</html>

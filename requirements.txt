@@ -1,0 +1,9 @@
+discord.py[voice]
+# davey 0.2.0 needs prepare/execute_transition calls that discord.py 2.7.1 doesn't make -> silent audio
+davey==0.1.7
+yt-dlp[default]
+keyring
+ytmusicapi
+piper-tts
+numpy
+ddgs  # free web / news / image search for the AI

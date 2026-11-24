@@ -1,0 +1,17 @@
+# Python environments and caches
+.venv/
+.venv-voice/
+__pycache__/
+*.pyc
+
+# personal settings and data (made by the app; defaults live in settings.py)
+config.json
+playlists.json
+runtime.json
+
+# logs and generated audio
+*.log
+*.wav
+
+# Electron shell
+stage-shell/node_modules/

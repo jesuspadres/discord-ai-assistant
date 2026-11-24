@@ -1,0 +1,385 @@
+"""Desktop app for the music bot: start/stop it, edit settings, see and edit what's playing.
+Run: .venv\\Scripts\\pythonw.exe launcher.py   (the desktop shortcut does this; no console window)
+
+The app is a page served on 127.0.0.1 and shown in an Edge app window. The bot runs as its own process,
+so closing the window never stops the music; reopening the app reconnects to the running bot."""
+import ctypes, importlib, json, os, re, secrets, socket, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import keyring
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import settings  # noqa: E402
+
+PORT = 8765
+BOT_LOCK_PORT = 8766  # bot.py holds this while running (see INSTANCE_LOCK_PORT there)
+KEYRING_SERVICE = "discord-music-bot"
+RUNTIME = os.path.expanduser("~/.cache/discord-music-bot/runtime.json")  # how a reopened app finds the running bot
+MODES = {"music": (r".venv\Scripts\python.exe", "bot.py"), "voice": (r".venv-voice\Scripts\python.exe", "bot_voice.py")}
+EXIT_REASONS = {2: "No bot token saved yet. Paste it under Bot token, then start again.",
+                3: "Discord rejected the bot token (was it reset?). Paste the new one under Bot token.",
+                4: "The bot is already running somewhere else, probably a terminal. Close that one first (Ctrl+C)."}
+PAGE_KEY = secrets.token_urlsafe(24)  # the page gets it; other websites can't, so they can't drive this app
+bot: dict = {"pid": None, "proc": None, "mode": None, "port": None, "key": None, "started": None}
+last_exit: dict = {"message": None}
+last_poll = [time.monotonic()]
+
+
+def alive(pid) -> bool:
+    if not pid:
+        return False
+    k = ctypes.windll.kernel32
+    h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return False
+    code = ctypes.c_ulong()
+    k.GetExitCodeProcess(h, ctypes.byref(code))
+    k.CloseHandle(h)
+    return code.value == 259  # STILL_ACTIVE
+
+
+def bot_call(path, body=None, timeout=2.0):
+    req = urllib.request.Request(f"http://127.0.0.1:{bot['port']}{path}", method="GET" if body is None else "POST",
+                                 data=None if body is None else json.dumps(body).encode(),
+                                 headers={"X-Key": bot["key"], "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:  # the bot explains 400s in a JSON body; anything else is plain text
+        try:
+            return json.load(e)
+        except ValueError:
+            return {"error": f"The bot answered HTTP {e.code} to {path}."}
+
+
+def port_free(port) -> bool:
+    with socket.socket() as s:
+        try:
+            s.bind(("127.0.0.1", port))
+            return True
+        except OSError:
+            return False
+
+
+def tail(path, lines=60) -> list[str]:
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(0, os.path.getsize(path) - 30000))
+            return f.read().decode("utf-8", "replace").splitlines()[-lines:]
+    except OSError:
+        return []
+
+
+def check_exit():
+    """Notice the bot process ending, and remember why for the page."""
+    if bot["pid"] and not alive(bot["pid"]):
+        code = bot["proc"].poll() if bot["proc"] else None
+        if code in EXIT_REASONS:
+            last_exit["message"] = EXIT_REASONS[code]
+        elif code not in (0, None):
+            crash = [l for l in tail(os.path.join(HERE, "console.log"), 8) if l.strip()]
+            last_exit["message"] = "The bot stopped unexpectedly: " + (crash[-1] if crash else f"exit code {code}")
+        bot.update(pid=None, proc=None, mode=None, port=None, key=None, started=None)
+        try:
+            os.remove(RUNTIME)
+        except OSError:
+            pass
+
+
+def start(mode: str) -> str | None:
+    check_exit()
+    if bot["pid"]:
+        return "The bot is already running."
+    if mode not in MODES:
+        return "Pick music or music + voice."
+    python, script = MODES[mode]
+    if not os.path.exists(os.path.join(HERE, python)):
+        return f"{python} is missing; see README for setup."
+    if not port_free(BOT_LOCK_PORT):
+        return EXIT_REASONS[4]
+    if not keyring.get_password(KEYRING_SERVICE, "token"):
+        return EXIT_REASONS[2]
+    with socket.socket() as s:  # any free port for the bot's control channel
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    key = secrets.token_urlsafe(24)
+    env = {**os.environ, "BOT_CONTROL_PORT": str(port), "BOT_CONTROL_KEY": key, "PYTHONIOENCODING": "utf-8"}
+    proc = subprocess.Popen([os.path.join(HERE, python), script], cwd=HERE, env=env, stdin=subprocess.DEVNULL,
+                            stdout=open(os.path.join(HERE, "console.log"), "w"), stderr=subprocess.STDOUT,
+                            creationflags=subprocess.CREATE_NO_WINDOW)
+    bot.update(pid=proc.pid, proc=proc, mode=mode, port=port, key=key, started=time.time())
+    last_exit["message"] = None
+    os.makedirs(os.path.dirname(RUNTIME), exist_ok=True)
+    with open(RUNTIME, "w") as f:
+        json.dump({k: bot[k] for k in ("pid", "mode", "port", "key", "started")}, f)
+    return None
+
+
+def stop() -> str | None:
+    check_exit()
+    if not bot["pid"]:
+        return None
+    try:
+        bot_call("/shutdown", {})  # POST; leaves voice channels properly, so no ghost bot in Discord
+    except OSError:
+        pass
+    for _ in range(40):
+        if not alive(bot["pid"]):
+            break
+        time.sleep(0.2)
+    else:  # didn't exit in 8 s: end it and its helpers (yt-dlp, ffmpeg)
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(bot["pid"])], capture_output=True,
+                       creationflags=subprocess.CREATE_NO_WINDOW)
+    check_exit()
+    last_exit["message"] = None
+    return None
+
+
+def reattach():
+    """App reopened while the bot kept running: pick up where we left off."""
+    try:
+        with open(RUNTIME) as f:
+            saved = json.load(f)
+    except (OSError, ValueError):
+        return
+    if alive(saved.get("pid")):
+        bot.update(saved, proc=None)
+    else:
+        os.remove(RUNTIME)
+
+
+def ai_test() -> dict:
+    """One tiny request with a dummy tool: proves the key, the model name and tool calling all work."""
+    cfg, key = settings.load(), keyring.get_password(KEYRING_SERVICE, "ai_key")
+    if not key:
+        return {"error": "Save an API key first."}
+    body = {"model": cfg["ai_model"], "max_tokens": 50, "tool_choice": "required",
+            "messages": [{"role": "user", "content": "Call the ping tool."}],
+            "tools": [{"type": "function", "function": {"name": "ping", "description": "Say hi",
+                                                        "parameters": {"type": "object", "properties": {}}}}]}
+    req = urllib.request.Request(cfg["ai_base_url"].rstrip("/") + "/chat/completions", data=json.dumps(body).encode(),
+                                 headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    t = time.monotonic()
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            data = json.load(r)
+    except urllib.error.HTTPError as e:
+        try:
+            err = json.load(e).get("error")
+            msg = err.get("message") if isinstance(err, dict) else err
+        except ValueError:
+            msg = None
+        return {"error": f"{cfg['ai_base_url']} said: {msg or e.reason} (HTTP {e.code})"}
+    except OSError as e:
+        return {"error": f"Couldn't reach {cfg['ai_base_url']}: {e}"}
+    msg = (data.get("choices") or [{}])[0].get("message") or {}
+    secs = round(time.monotonic() - t, 1)
+    if msg.get("tool_calls"):
+        return {"ok": f"Connected to {data.get('model', cfg['ai_model'])} in {secs} s, and it can use tools."}
+    return {"error": f"Connected in {secs} s, but {cfg['ai_model']} didn't use tools, so it can't control the bot. "
+                     "Try another model."}
+
+
+def status(stage: bool = False) -> dict:
+    check_exit()
+    state = None
+    if bot["pid"]:
+        try:
+            state = bot_call("/state?stage=1" if stage else "/state", timeout=1.5)  # the bot notes the Stream view is open
+        except OSError:
+            state = None  # still logging in to Discord (the control channel opens once it's connected)
+    keep = ("[player]", "[voice]", "[app]", "Logged in", "WARNING", "ERROR", "Traceback")
+    log = [l for l in tail(os.path.join(HERE, "bot.log")) if any(k in l for k in keep)][-25:]
+    return {"running": bool(bot["pid"]), "mode": bot["mode"], "started": bot["started"], "state": state,
+            "exit": last_exit["message"], "has_token": bool(keyring.get_password(KEYRING_SERVICE, "token")),
+            "has_ai_key": bool(keyring.get_password(KEYRING_SERVICE, "ai_key")),
+            "voice_available": os.path.exists(os.path.join(HERE, MODES["voice"][0])), "log": log}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):  # no console to print to under pythonw
+        pass
+
+    def reply(self, code, body, ctype="application/json"):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def allowed(self) -> bool:
+        # Host check blocks DNS-rebinding pages; the key blocks other sites posting to localhost
+        return self.headers.get("Host") in (f"127.0.0.1:{PORT}", f"localhost:{PORT}")
+
+    def handle_one_request(self):
+        try:
+            super().handle_one_request()
+        except Exception as e:  # never leave the window waiting on a request that crashed (no console to see it)
+            import traceback
+            with open(os.path.join(HERE, "launcher.log"), "a", encoding="utf-8") as f:
+                f.write(f"{time.ctime()} {getattr(self, 'path', '?')}\n{traceback.format_exc()}\n")
+            try:
+                self.reply(500, {"error": f"The app hit an error: {type(e).__name__}: {e}"})
+            except Exception:
+                pass
+
+    def stream_video(self, vid: str):
+        """A YouTube video whose owner blocks embedding, played through the app instead: yt-dlp fetches it,
+        ffmpeg re-wraps it so the browser can play while it downloads. Stops when the window stops watching."""
+        flags = subprocess.CREATE_NO_WINDOW
+        ytdlp = subprocess.Popen([os.path.join(HERE, MODES["music"][0]), "-m", "yt_dlp", "-q", "--js-runtimes", "node",
+                                  "-f", "18/best[ext=mp4][acodec!=none][vcodec!=none]", "-o", "-",
+                                  f"https://www.youtube.com/watch?v={vid}"],
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=flags)
+        ff = subprocess.Popen(["ffmpeg", "-loglevel", "error", "-i", "-", "-c", "copy",
+                               "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "-"],
+                              stdin=ytdlp.stdout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=flags)
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            while chunk := ff.stdout.read(65536):
+                self.wfile.write(chunk)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass  # the window closed the video
+        finally:
+            for proc in (ff, ytdlp):
+                proc.kill()
+
+    def do_GET(self):
+        importlib.reload(settings)  # the app may run for days; a bot update can add settings it must not drop
+        if not self.allowed():
+            return self.reply(403, {"error": "forbidden"})
+        if self.path == "/":
+            with open(os.path.join(HERE, "app.html"), "rb") as f:
+                page = f.read().replace(b"{{PAGE_KEY}}", PAGE_KEY.encode())
+                # settings go into the page itself, so the form is filled the moment the window opens
+                boot = json.dumps({"settings": settings.load(), "defaults": settings.DEFAULTS}).replace("</", r"<\/")  # a phrase can't close the script tag
+                return self.reply(200, page.replace(b"{{BOOT}}", boot.encode()), "text/html; charset=utf-8")
+        if self.path.startswith("/video?"):  # <video> can't send headers, so the key comes as ?k=
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            vid, k = q.get("id", [""])[0], q.get("k", [""])[0]
+            if k != PAGE_KEY or not re.fullmatch(r"[\w-]{11}", vid):
+                return self.reply(403, {"error": "forbidden"})
+            return self.stream_video(vid)
+        if self.path == "/stage":  # the Stream view: a window made for screen sharing
+            with open(os.path.join(HERE, "stage.html"), "rb") as f:
+                return self.reply(200, f.read().replace(b"{{PAGE_KEY}}", PAGE_KEY.encode()), "text/html; charset=utf-8")
+        if self.headers.get("X-Key") != PAGE_KEY:
+            return self.reply(403, {"error": "forbidden"})
+        if self.path.startswith("/api/lyrics?"):
+            video = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("id", [""])[0]
+            try:
+                return self.reply(200, bot_call(f"/lyrics?id={urllib.parse.quote(video)}", timeout=15) if bot["pid"] else {})
+            except OSError:
+                return self.reply(200, {})
+        if self.path in ("/api/status", "/api/status?stage=1"):
+            last_poll[0] = time.monotonic()
+            return self.reply(200, status(stage=self.path.endswith("stage=1")))
+        if self.path == "/api/settings":
+            return self.reply(200, {"settings": settings.load(), "defaults": settings.DEFAULTS, "ranges": settings.RANGES})
+        self.reply(404, {"error": "not found"})
+
+    def do_POST(self):
+        importlib.reload(settings)  # same: saving with an outdated list would silently drop newer settings
+        if not self.allowed() or self.headers.get("X-Key") != PAGE_KEY:
+            return self.reply(403, {"error": "forbidden"})
+        try:
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        except ValueError:
+            return self.reply(400, {"error": "Bad request."})
+        if self.path == "/api/start":
+            err = start(body.get("mode", "music"))
+        elif self.path == "/api/stop":
+            err = stop()
+        elif self.path == "/api/settings":
+            try:
+                cfg = settings.save(body)
+            except (ValueError, TypeError) as e:
+                return self.reply(400, {"error": str(e)})
+            live = False
+            if bot["pid"]:
+                try:
+                    live = bool(bot_call("/reload", {}).get("ok"))  # POST
+                except OSError:
+                    pass
+            return self.reply(200, {"settings": cfg, "live": live})
+        elif self.path == "/api/token":
+            token = str(body.get("token", "")).strip()
+            if len(token) < 50 or " " in token:
+                return self.reply(400, {"error": "That doesn't look like a bot token. Copy it from the Bot page "
+                                                 "of the Discord Developer Portal (Reset Token)."})
+            keyring.set_password(KEYRING_SERVICE, "token", token)  # never written to disk or sent back
+            err = None
+        elif self.path == "/api/ai_key":
+            key = str(body.get("key", "")).strip()
+            if len(key) < 10 or " " in key:
+                return self.reply(400, {"error": "That doesn't look like an API key."})
+            keyring.set_password(KEYRING_SERVICE, "ai_key", key)  # never written to disk or sent back
+            err = None
+        elif self.path == "/api/open_stage":
+            open_stage()
+            err = None
+        elif self.path == "/api/ai_test":
+            r = ai_test()
+            return self.reply(400 if r.get("error") else 200, r)
+        elif self.path == "/api/action":
+            if not bot["pid"]:
+                return self.reply(400, {"error": "The bot is off."})
+            try:
+                r = bot_call("/action", body, timeout=15)  # "add" may expand a whole playlist
+            except OSError:
+                return self.reply(503, {"error": "The bot isn't connected to Discord yet."})
+            return self.reply(400 if r.get("error") else 200, r)
+        else:
+            return self.reply(404, {"error": "not found"})
+        self.reply(400 if err else 200, {"error": err} if err else {"ok": True})
+
+
+ELECTRON = os.path.expanduser(r"~\.cache\discord-music-bot\electron\node_modules\electron\dist\electron.exe")
+
+
+def open_stage():
+    """The Stream view: in the Electron window when it's installed (it plays every YouTube video), else in Edge."""
+    if os.path.exists(ELECTRON):
+        return subprocess.Popen([ELECTRON, os.path.join(HERE, "stage-shell"), f"http://127.0.0.1:{PORT}/stage"])
+    return open_window("/stage", "1600,900", autoplay=True)
+
+
+def open_window(path: str = "/", size: str = "1200,840", autoplay: bool = False):
+    url = f"http://127.0.0.1:{PORT}{path}"
+    for edge in (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+                 r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"):
+        if os.path.exists(edge):
+            # autoplay: videos the AI puts up should start with sound, without someone clicking the window first
+            # autoplay also marks the Stream view: keep drawing it while covered, or Discord's share goes black
+            # (Edge only honours these when no other Edge window is open)
+            extra = ["--autoplay-policy=no-user-gesture-required", "--disable-features=CalculateNativeWinOcclusion",
+                     "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding"] if autoplay else []
+            return subprocess.Popen([edge, f"--app={url}", f"--window-size={size}", *extra])
+    import webbrowser
+    webbrowser.open(url)
+
+
+def idle_exit(server):
+    """Window closed (no polling for a while): quit the app. The bot keeps running; reopening reconnects."""
+    while True:
+        time.sleep(10)
+        if time.monotonic() - last_poll[0] > 45:
+            server.shutdown()
+            return
+
+
+if __name__ == "__main__":
+    if not port_free(PORT):  # app already open: just show another window
+        open_window()
+        sys.exit()
+    reattach()
+    server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    threading.Thread(target=idle_exit, args=(server,), daemon=True).start()
+    open_window()
+    server.serve_forever()

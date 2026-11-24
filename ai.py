@@ -1,0 +1,699 @@
+"""AI assistant: talk to the bot ("@PANCAKE 2 put on something for a rainy night", ".ai ...", or by voice).
+The model only acts through the tools below (search, similar songs, queue, controls, identify); our code decides
+what really happens. Works with any OpenAI-compatible API; model and URL are set in the app, the key lives in
+Windows Credential Manager."""
+import asyncio, datetime, functools, html, io, ipaddress, json, logging, os, random, re, socket, urllib.parse, urllib.request, wave
+from collections import defaultdict, deque
+
+import aiohttp
+import discord
+import keyring
+
+import bot
+from bot import CONFIG, client, queues, say
+
+KEY_NAME = "ai_key"   # keyring entry under bot.KEYRING_SERVICE
+MAX_STEPS = 5         # model <-> tools round trips per request: bounds cost and runaway loops
+MAX_CALLS = 20        # tool calls per step (it may search many songs at once)
+MAX_QUEUE = 30        # songs one request may add
+log = logging.getLogger("discord.ai")
+history: dict[int, deque] = defaultdict(lambda: deque(maxlen=12))  # channel id -> recent text turns ("more like that")
+identify_hook = None  # set by bot_voice: async (member, seconds) -> wav bytes of what that person's mic heard
+
+
+class AIError(Exception):
+    pass
+
+
+_public = bot.public_url  # only http(s) addresses on the public internet, never your PC or home network
+
+
+def web(query: str, kind: str = "web", n: int = 6) -> list[dict]:
+    """Free web / news / image search (no key) through the ddgs metasearch library."""
+    from ddgs import DDGS
+    d = DDGS()
+    if kind == "news":
+        return [{"title": r["title"], "source": r.get("source"), "date": (r.get("date") or "")[:10], "url": r["url"],
+                 "snippet": (r.get("body") or "")[:250]} for r in d.news(query, max_results=n)]
+    if kind == "images":
+        return [{"title": r["title"], "image": r["image"], "page": r.get("url"), "width": r.get("width")}
+                for r in d.images(query, max_results=n)]
+    # DuckDuckGo itself refuses plain web searches from some connections; these engines answer reliably
+    return [{"title": r["title"], "url": r["href"], "snippet": (r.get("body") or "")[:300]}
+            for r in d.text(query, max_results=n, backend="yahoo,bing,google")]
+
+
+class _CheckRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _public(newurl):
+            raise urllib.error.URLError("redirect to a private address")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_opener = urllib.request.build_opener(_CheckRedirects)
+
+
+def _fetch(url: str, limit: int = 2_000_000) -> str:
+    if not _public(url):
+        raise ValueError("that address isn't on the public internet")
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (music bot)"})
+    with _opener.open(req, timeout=10) as r:
+        return r.read(limit).decode(r.headers.get_content_charset() or "utf-8", "replace")
+
+
+def _page_text(raw: str) -> tuple[str, str]:
+    """(title, readable text) from a web page: its <title> and paragraph text, scripts and tags removed."""
+    title = html.unescape(re.sub(r"\s+", " ", (re.search(r"<title[^>]*>(.*?)</title>", raw, re.S | re.I) or [None, ""])[1])).strip()
+    raw = re.sub(r"<(script|style|noscript|svg)[^>]*>.*?</\1>", " ", raw, flags=re.S | re.I)
+    paras = [html.unescape(re.sub(r"<[^>]+>", "", p)).strip() for p in re.findall(r"<p[^>]*>(.*?)</p>", raw, re.S | re.I)]
+    return title, "\n".join(p for p in paras if len(p) > 40)
+
+
+def wikipedia(topic: str, lang: str = "es") -> dict:
+    lang = lang if re.fullmatch(r"[a-z]{2}", lang or "") else "es"
+    found = json.loads(_fetch(f"https://{lang}.wikipedia.org/w/api.php?action=opensearch&limit=1&format=json&search="
+                              + urllib.parse.quote(topic)))
+    if not found[1]:
+        return {}
+    summary = json.loads(_fetch(f"https://{lang}.wikipedia.org/api/rest_v1/page/summary/"
+                                + urllib.parse.quote(found[1][0].replace(" ", "_"))))
+    return {"title": summary.get("title"), "text": summary.get("extract", ""),
+            "image": (summary.get("thumbnail") or {}).get("source"), "url": found[3][0] if found[3] else None}
+
+
+def news(topic: str, lang: str = "es") -> list[dict]:
+    loc = "hl=es-419&gl=MX&ceid=MX:es-419" if lang == "es" else "hl=en-US&gl=US&ceid=US:en"
+    rss = _fetch(f"https://news.google.com/rss/search?q={urllib.parse.quote(topic)}&{loc}")
+    items = re.findall(r"<item>.*?<title>(.*?)</title>.*?<pubDate>(.*?)</pubDate>.*?</item>", rss, re.S)
+    return [{"headline": html.unescape(t), "date": d[:16]} for t, d in items[:6]]
+
+
+_lyrics_cache: dict[str, dict] = {}
+
+
+def lyrics(video_id: str) -> dict:
+    """{"lines": [{"t": ms, "text": ...}]} when YouTube Music has timed lyrics, {"text": ...} for plain ones, else {}."""
+    if not re.fullmatch(r"[\w-]{11}", video_id or ""):
+        return {}
+    if video_id not in _lyrics_cache:
+        try:
+            lid = _yt().get_watch_playlist(videoId=video_id, limit=1).get("lyrics")
+            got = _yt().get_lyrics(lid, timestamps=True) if lid else None
+            found = (got or {}).get("lyrics")
+            _lyrics_cache[video_id] = (
+                {"lines": [{"t": l.start_time, "text": l.text} for l in found]} if isinstance(found, list) and found else
+                {"text": found} if isinstance(found, str) and found else {})
+        except Exception as e:  # no lyrics for this song, or YouTube Music hiccup
+            log.info(f"[ai] no lyrics for {video_id}: {e}")
+            _lyrics_cache[video_id] = {}
+    return _lyrics_cache[video_id]
+
+
+@functools.cache
+def _yt():
+    from ytmusicapi import YTMusic  # imported lazily: only needed once someone uses the AI
+    return YTMusic()  # no account needed for search and radio
+
+
+def _song(s: dict) -> dict:
+    return {"title": s.get("title"), "artists": ", ".join(a["name"] for a in s.get("artists") or []),
+            "videoId": s.get("videoId"), "duration": s.get("duration") or s.get("length")}
+
+
+TOOLS = [
+    {"type": "function", "function": {
+        "name": "search_songs", "description": "Search YouTube Music for songs. Works with titles, artists or lyric snippets.",
+        "parameters": {"type": "object", "properties": {
+            "query": {"type": "string"}, "limit": {"type": "integer", "description": "1-10, default 5"}},
+            "required": ["query"]}}},
+    {"type": "function", "function": {
+        "name": "artist_songs",
+        "description": "An artist's top songs. Fixes misspelled names (e.g. 'Victor Mendibil' -> Victor Mendivil).",
+        "parameters": {"type": "object", "properties": {
+            "artist": {"type": "string"}, "limit": {"type": "integer", "description": "1-25, default 10"}},
+            "required": ["artist"]}}},
+    {"type": "function", "function": {
+        "name": "similar_songs",
+        "description": "Songs similar to a seed song (YouTube Music radio). Best way to build a playlist from a song.",
+        "parameters": {"type": "object", "properties": {
+            "song": {"type": "string", "description": "seed song title and artist, or a videoId"},
+            "limit": {"type": "integer", "description": "1-40, default 15"}}, "required": ["song"]}}},
+    {"type": "function", "function": {
+        "name": "queue_songs",
+        "description": "Queue songs (joins the user's voice channel if needed). Use videoIds from search results. "
+                       "play_now for 'play/pon/put on X'; leave it false for 'add/agrega/a la cola'.",
+        "parameters": {"type": "object", "properties": {
+            "songs": {"type": "array", "items": {"type": "object", "properties": {
+                "videoId": {"type": "string"}, "title": {"type": "string"}}, "required": ["videoId", "title"]}},
+            "play_now": {"type": "boolean", "description": "start them now (current song switches over), default false"},
+            "replace": {"type": "boolean", "description": "throw away the old queue first ('instead', 'solo eso')"}},
+            "required": ["songs"]}}},
+    {"type": "function", "function": {
+        "name": "control", "description": "Control playback.",
+        "parameters": {"type": "object", "properties": {
+            "action": {"type": "string", "enum": ["pause", "resume", "skip", "stop", "leave", "shuffle", "clear", "volume"],
+                       "description": "stop = music off and queue cleared (stays in the channel); leave = disconnect"},
+            "value": {"type": "integer", "description": "volume percent 0-200, only for volume"}},
+            "required": ["action"]}}},
+    {"type": "function", "function": {
+        "name": "remove_songs", "description": "Remove songs from the queue by position (1 = next up).",
+        "parameters": {"type": "object", "properties": {
+            "positions": {"type": "array", "items": {"type": "integer"}}}, "required": ["positions"]}}},
+    {"type": "function", "function": {
+        "name": "play_from_queue",
+        "description": "Play a queued song right now. 'Skip to X' / 'adelántate a X': drop_earlier=true removes every "
+                       "song before it. 'Play X now' without skipping words: drop_earlier=false keeps the others after it.",
+        "parameters": {"type": "object", "properties": {
+            "position": {"type": "integer", "description": "queue position, 1 = next up"},
+            "drop_earlier": {"type": "boolean", "description": "remove the songs before it, default true"}},
+            "required": ["position"]}}},
+    {"type": "function", "function": {
+        "name": "move_song", "description": "Move a queued song to another position (1 = next up).",
+        "parameters": {"type": "object", "properties": {
+            "from_position": {"type": "integer"}, "to_position": {"type": "integer"}},
+            "required": ["from_position", "to_position"]}}},
+    {"type": "function", "function": {
+        "name": "repeat_current", "description": "Play the current song again after it ends.",
+        "parameters": {"type": "object", "properties": {
+            "times": {"type": "integer", "description": "1-5, default 1"}}}}},
+    {"type": "function", "function": {
+        "name": "save_playlist", "description": "Save the current song plus the whole queue as a named playlist.",
+        "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}},
+    {"type": "function", "function": {
+        "name": "play_playlist", "description": "Queue a saved playlist.",
+        "parameters": {"type": "object", "properties": {
+            "name": {"type": "string"}, "shuffle": {"type": "boolean"},
+            "play_now": {"type": "boolean", "description": "replace what's playing, default false"}}, "required": ["name"]}}},
+    {"type": "function", "function": {
+        "name": "list_playlists", "description": "Names and sizes of saved playlists.",
+        "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {
+        "name": "delete_playlist", "description": "Delete a saved playlist (only when the user clearly asks).",
+        "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}},
+    {"type": "function", "function": {
+        "name": "show_video", "description": "Put any YouTube video on the Stream view everyone is watching: not just "
+                                             "music: sports, lucha libre, clips, podcasts, trailers, news, tutorials. "
+                                             "The music pauses while it plays.",
+        "parameters": {"type": "object", "properties": {
+            "query": {"type": "string", "description": "what to search; the top result is shown"},
+            "video_id": {"type": "string", "description": "a video id from find_videos (use instead of query)"}}}}},
+    {"type": "function", "function": {
+        "name": "find_videos", "description": "Search YouTube and list videos (title, channel, length) without "
+                                              "showing anything, to pick the right one: a specific or the latest "
+                                              "episode, match, event or upload.",
+        "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}},
+    {"type": "function", "function": {
+        "name": "seek", "description": "Jump in the video on the Stream view (if one is up) or else the song: to a time, "
+                                       "or forward / back by some seconds ('adelántale 30', 'regrésale', 'al minuto 2').",
+        "parameters": {"type": "object", "properties": {
+            "to": {"type": "string", "description": "a time like '1:23' or '90'"},
+            "by": {"type": "integer", "description": "seconds forward (positive) or back (negative)"}}}}},
+    {"type": "function", "function": {
+        "name": "web_search", "description": "Search the internet (free): facts, scores, results, news, prices, "
+                                             "how-tos, anything recent. Returns titles, links and snippets to answer from.",
+        "parameters": {"type": "object", "properties": {
+            "query": {"type": "string"},
+            "kind": {"type": "string", "enum": ["web", "news", "images"], "description": "default web"}},
+            "required": ["query"]}}},
+    {"type": "function", "function": {
+        "name": "show_image", "description": "Show a picture on the Stream view: search for one, or give its link.",
+        "parameters": {"type": "object", "properties": {
+            "query": {"type": "string"}, "url": {"type": "string", "description": "a direct image link instead"}}}}},
+    {"type": "function", "function": {
+        "name": "open_link", "description": "Open a website live on the Stream view (any link: TikTok, Twitch, X, a "
+                                            "news page...). YouTube video links: use show_video instead.",
+        "parameters": {"type": "object", "properties": {
+            "url": {"type": "string"},
+            "has_sound": {"type": "boolean", "description": "a video / stream: pause the music meanwhile"}},
+            "required": ["url"]}}},
+    {"type": "function", "function": {
+        "name": "show_artist", "description": "Show an artist card (photo + bio) on the Stream view.",
+        "parameters": {"type": "object", "properties": {"artist": {"type": "string"}}, "required": ["artist"]}}},
+    {"type": "function", "function": {
+        "name": "show_card", "description": "Show a short info card on the Stream view: facts, a list, an answer.",
+        "parameters": {"type": "object", "properties": {
+            "title": {"type": "string"}, "text": {"type": "string", "description": "up to ~600 characters"}},
+            "required": ["title", "text"]}}},
+    {"type": "function", "function": {
+        "name": "show_wikipedia", "description": "Look something up on Wikipedia (people, teams, places, events, "
+                                                 "things) and show it as a card with a photo.",
+        "parameters": {"type": "object", "properties": {
+            "topic": {"type": "string"}, "lang": {"type": "string", "description": "es or en, default es"}},
+            "required": ["topic"]}}},
+    {"type": "function", "function": {
+        "name": "show_news", "description": "Latest news headlines about any topic, shown as a card.",
+        "parameters": {"type": "object", "properties": {
+            "topic": {"type": "string"}, "lang": {"type": "string", "description": "es or en, default es"}},
+            "required": ["topic"]}}},
+    {"type": "function", "function": {
+        "name": "show_webpage", "description": "Read a page's text (to answer from it) and show a summary card.",
+        "parameters": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}}},
+    {"type": "function", "function": {
+        "name": "clear_screen", "description": "Remove what's shown on the Stream view (and resume the music).",
+        "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {
+        "name": "get_status", "description": "What's playing now, volume, and the queue.",
+        "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {
+        "name": "identify_song",
+        "description": "Identify a song the user plays near their microphone (Shazam). Only when they ask what a song is.",
+        "parameters": {"type": "object", "properties": {
+            "seconds": {"type": "integer", "description": "how long to listen, 5-15, default 10"}}}}},
+]
+
+
+_found: dict[str, dict] = {}  # video id -> details, from find_videos, so show_video doesn't look it up again
+
+
+def _videos(query: str, n: int) -> list[dict]:
+    """YouTube search, videos only (no channels or playlists)."""
+    with bot.YDL_LOCK:
+        entries = bot.YDL_FLAT.extract_info(f"ytsearch{n}:{query}", download=False)["entries"]
+    out = [{"id": e["id"], "title": e.get("title"), "channel": e.get("channel") or e.get("uploader"),
+            "duration": e.get("duration")} for e in entries if re.fullmatch(r"[\w-]{11}", e.get("id") or "")]
+    _found.update((v["id"], v) for v in out)
+    return out
+
+
+def system_prompt() -> str:
+    return f"""Today is {datetime.date.today():%A, %B %d, %Y}. You are the DJ inside a Discord music bot. Reply in 1-3 short sentences, in the user's language \
+(Spanish, English or Spanglish). {CONFIG['ai_personality']}
+Act only through tools, and never say you queued or changed something without calling the tool.
+People are usually gaming, so act instead of asking: "súbele"/"louder" = +20 volume, "bájale"/"quieter" = -20 \
+(check get_status for the current level). Only ask when you truly can't guess.
+- "Play / pon / put on X" (a song or a playlist) means NOW: queue_songs with play_now=true. "Add / agrega / a la cola \
+/ después" means the end of the queue: play_now=false. "Instead / en vez de / solo eso / quita lo demás": replace=true.
+- A song already in the queue (check get_status first, don't search and add it again): "skip to / adelántate a / \
+salta hasta X" = play_from_queue with drop_earlier=true (the songs before it are skipped too); "play X now" = \
+drop_earlier=false; "play X next / después" = move_song to 1.
+- Names often come from speech recognition and may be misspelled (b/v, missing accents, cut-off words). Never say you don't know an artist or song before looking it up: artist_songs for artists (it fixes misspellings), search_songs for songs. Only if both find nothing, say so.
+- "Songs by X" / "style of X": artist_songs, then similar_songs on one or two of their hits for more variety.
+- The group watches a shared Stream view of the bot. Anything "en YouTube", "en la pantalla", "un video de", "show / \
+enséñame" = show_video, even when it starts with "pon" (e.g. "pon la triple A en YouTube" is the wrestling, not a \
+song). queue_songs is only for music to listen to. Other things to see: show_wikipedia (who/what is…), show_news \
+(noticias de…), show_webpage (a link someone gives). "Who is X / quién es X" = show_artist (and answer briefly). Facts, lists or answers worth seeing = \
+show_card. "Quítalo / clear the screen / ya" = clear_screen.
+- Questions about facts, people, scores, results, news, prices or how-tos ("busca", "qué pasó con", "google it", anything after your training or that changes): web_search (kind news for what's happening now), read the snippets (show_webpage on the best link if you need more), answer in 1-3 sentences, then show_card with the answer and the source site. Never guess about recent things.
+- "Enséñame una foto / imagen de X" = show_image. "Abre / pon esta página / este link" = open_link (YouTube video links: show_video). "Adelántale / regrésale / al minuto 2 / skip ahead" = seek. While a video is on screen, volume changes are the video's, and cards / pictures appear beside it on their own: answer questions without clear_screen or showing another video. If the Stream view isn't open, these tools still work: videos play as sound and cards / pictures / links are posted in Discord (each tool result says where); tell people that briefly.
+- A particular or the latest/newest episode, match or event ("el último de la triple A", "last night's game"): find_videos first with words YouTube titles use (the show's official name, often in English, e.g. "Lucha Libre AAA full episode"; run a second search if needed), pick by the date in the titles (latest = closest to today) and prefer the official channel, then show_video with its video_id.
+- Playlist from a song: similar_songs, then queue_songs with the picks.
+- Vibe, mood, genre or occasion: think of fitting real songs, check them with search_songs (several searches in \
+one turn is fine), then call queue_songs once. Default to 10-15 songs unless asked; never more than {MAX_QUEUE}.
+- A song described by melody, lyrics or a scene: use what you know plus search_songs with likely titles or \
+lyric words, then say how sure you are.
+- Prefer official versions; skip covers, live and sped-up versions unless asked.
+The listeners are Mexican / Mexican-American. Read Spanish music words in that scene's sense, never literally:
+- "música bélica", "corridos bélicos", "belicones" = aggressive narcocorridos / corridos tumbados (Peso Pluma, \
+Natanael Cano, Junior H, Fuerza Regida, Luis R Conriquez, Gabito Ballesteros, Tito Double P, Chino Pacas, \
+Grupo Marca Registrada). NOT metal or war music.
+- "corridos tumbados" = trap-style corridos (same artists); "corridos alterados" / "movimiento alterado" = \
+El Komander, Los Buitres de Culiacán, BuKnas de Culiacán; "corridos viejitos" = Chalino Sánchez, Los Tucanes, \
+Los Tigres del Norte.
+- "sierreño" / "tumbado triste" = Eslabon Armado, Ivan Cornejo, sad Junior H.
+- "banda", "banda romántica" = Banda MS, Banda El Recodo, La Arrolladora, Calibre 50, Julión Álvarez.
+- "norteñas" / "norteño" = Grupo Frontera, Intocable, Los Tigres del Norte, Ramón Ayala, Duelo, Pesado.
+- "rancheras" / "mariachi" = Vicente Fernández, Alejandro Fernández, Pepe Aguilar, Christian Nodal.
+- "cumbias" (sonideras, rebajadas, norteñas), "perreo" / "reggaetón" (Bad Bunny, Feid, Daddy Yankee), "dembow".
+- "pa' pistear" = drinking songs (banda, norteñas, rancheras); "de despecho" / "ardido" = heartbreak songs; \
+"viejitas pero bonitas" = Latin oldies (70s-90s baladas, Los Bukis, Selena); "rolas" = songs.
+For these, search in Spanish (e.g. "corrido bélico Natanael Cano") and pick real songs by artists like the ones above.
+If the message clearly isn't meant for you (random chatter picked up by the microphone), reply exactly: SKIP"""
+
+
+async def chat(messages: list, tools: bool = True) -> dict:
+    key = keyring.get_password(bot.KEYRING_SERVICE, KEY_NAME)
+    if not key:
+        raise AIError("No AI API key saved. Add it in the app under AI assistant.")
+    body = {"model": CONFIG["ai_model"], "messages": messages, "temperature": 0.6}
+    if tools:
+        body["tools"] = TOOLS
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as s:
+        async with s.post(CONFIG["ai_base_url"].rstrip("/") + "/chat/completions", json=body,
+                          headers={"Authorization": f"Bearer {key}"}) as r:
+            data = await r.json(content_type=None)
+    if r.status != 200 or "choices" not in data:
+        err = data.get("error") if isinstance(data, dict) else None
+        raise AIError((err.get("message") if isinstance(err, dict) else err) or f"HTTP {r.status}")
+    return data["choices"][0]["message"]
+
+
+PLAYLISTS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "playlists.json")
+
+
+def _load_playlists() -> dict:
+    try:
+        with open(PLAYLISTS_PATH, encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def _save_playlists(lists: dict):
+    with open(PLAYLISTS_PATH, "w", encoding="utf-8") as f:
+        json.dump(lists, f, indent=1, ensure_ascii=False)
+
+
+async def _enqueue(req: "Req", songs: list[tuple[str, str | None]], play_now: bool = False) -> dict:
+    """Queue (item, title) pairs; play_now puts them first and skips to them. Joins the voice channel if needed."""
+    g, vc = req.guild, await _voice(req)
+    items = []
+    for item, title in songs:
+        bot.titles[item] = title or item  # shown in "Up next" right away
+        bot.requesters[item] = req.member.display_name
+        items.append(item)
+    q = queues[g.id]
+    bot.last_channel[g.id] = req.channel
+    if play_now:
+        q.extendleft(reversed(items))
+        if vc.is_playing() or vc.is_paused():
+            bot.skip_when_ready(g)  # current song keeps playing until the new one has loaded
+    else:
+        q.extend(items)
+    if not vc.is_playing() and not vc.is_paused():
+        asyncio.create_task(bot.play_next(g, req.channel))
+    else:
+        bot.prefetch(g.id)
+    asyncio.create_task(bot.refresh(g))
+    return {"queued": len(items), "queue_length": len(q)}
+
+
+class Req:
+    """Who asked, where: what the tools act on."""
+
+    def __init__(self, member: discord.Member, channel):
+        self.member, self.channel, self.guild = member, channel, member.guild
+
+
+async def _voice(req: Req):
+    vc = req.guild.voice_client
+    if vc:
+        return vc
+    voice = getattr(req.member, "voice", None)
+    if not voice or not voice.channel:
+        raise AIError("join a voice channel first, then ask again")
+    return await voice.channel.connect()
+
+
+async def run_tool(name: str, args: dict, req: Req):
+    g = req.guild
+    if name == "search_songs":
+        res = await asyncio.to_thread(_yt().search, args["query"], filter="songs", limit=10)
+        return [_song(s) for s in res[:max(1, min(int(args.get("limit") or 5), 10))]]
+    if name == "artist_songs":
+        found = await asyncio.to_thread(_yt().search, args["artist"], filter="artists", limit=3)
+        if not found:
+            return {"error": f"no artist found for {args['artist']!r}"}
+        artist = await asyncio.to_thread(_yt().get_artist, found[0]["browseId"])
+        n = max(1, min(int(args.get("limit") or 10), 25))
+        songs = (artist.get("songs") or {}).get("results", [])
+        if len(songs) < n and (more := (artist.get("songs") or {}).get("browseId")):
+            songs = (await asyncio.to_thread(_yt().get_playlist, more, limit=n)).get("tracks") or songs
+        return {"artist": found[0].get("artist"), "songs": [_song(t) for t in songs[:n]]}
+    if name == "similar_songs":
+        seed = args["song"]
+        if not (len(seed) == 11 and " " not in seed):  # not a videoId: find the seed first
+            found = await asyncio.to_thread(_yt().search, seed, filter="songs", limit=1)
+            if not found:
+                return {"error": f"couldn't find {seed!r}"}
+            seed = found[0]["videoId"]
+        radio = await asyncio.to_thread(_yt().get_watch_playlist, videoId=seed, radio=True, limit=50)
+        n = max(1, min(int(args.get("limit") or 15), 40))
+        return [_song(t) for t in radio["tracks"][1:n + 1]]  # [0] is the seed itself
+    if name == "queue_songs":
+        songs = [s for s in args.get("songs", []) if s.get("videoId")][:MAX_QUEUE]
+        if not songs:
+            return {"error": "no songs with a videoId"}
+        if args.get("replace"):
+            queues[g.id].clear()
+        return await _enqueue(req, [(f"https://www.youtube.com/watch?v={s['videoId']}", s.get("title"))
+                                    for s in songs], bool(args.get("play_now") or args.get("replace")))
+    if name == "control":
+        a = {"action": args["action"]}
+        if args["action"] == "volume":
+            a["value"] = int(args.get("value") or 100)
+        err = await bot.app_action(g, a)
+        return {"error": err} if err else {"ok": True}
+    if name == "remove_songs":
+        q, removed = queues[g.id], []
+        for p in sorted({int(p) for p in args.get("positions", [])}, reverse=True):
+            if 1 <= p <= len(q):
+                removed.append(bot.titles.get(q[p - 1], q[p - 1]))
+                del q[p - 1]
+        bot.prefetch(g.id)
+        asyncio.create_task(bot.refresh(g))
+        return {"removed": removed}
+    if name == "play_from_queue":
+        q, i = queues[g.id], int(args["position"]) - 1
+        if not 0 <= i < len(q):
+            return {"error": f"the queue has {len(q)} songs"}
+        item, dropped = q[i], 0
+        if args.get("drop_earlier", True):
+            for _ in range(i):  # "skip to": everything before it goes
+                q.popleft()
+            dropped = i
+        else:
+            del q[i]
+            q.appendleft(item)
+        return await _enqueue(req, [], play_now=True) | {"playing": bot.titles.get(item, item), "skipped_over": dropped}
+    if name == "move_song":
+        err = await bot.app_action(g, {"action": "move", "index": int(args["from_position"]) - 1,
+                                       "to": int(args["to_position"]) - 1})
+        return {"error": err} if err else {"ok": True}
+    if name == "repeat_current":
+        n = max(1, min(int(args.get("times") or 1), 5))
+        if not (title := bot.repeat_current(g, n)):
+            return {"error": "nothing is playing"}
+        asyncio.create_task(bot.refresh(g))
+        return {"repeating": title, "times": n}
+    if name in ("save_playlist", "play_playlist", "delete_playlist", "list_playlists"):
+        lists = _load_playlists()
+        key = str(args.get("name", "")).strip().lower()[:50]
+        if name == "list_playlists":
+            return {n: len(v) for n, v in lists.items()} or {"info": "no saved playlists yet"}
+        if not key:
+            return {"error": "give the playlist a name"}
+        if name == "save_playlist":
+            np = bot.now_playing.get(g.id)
+            items = ([np[0]["url"]] if np else []) + list(queues[g.id])
+            if not items:
+                return {"error": "nothing playing or queued to save"}
+            lists[key] = [{"item": i, "title": bot.titles.get(i) or (np and i == np[0]["url"] and np[0]["title"]) or i}
+                          for i in items][:200]
+            _save_playlists(lists)
+            return {"saved": key, "songs": len(lists[key])}
+        if key not in lists:
+            return {"error": f"no playlist named {key!r}", "saved_playlists": list(lists)}
+        if name == "delete_playlist":
+            del lists[key]
+            _save_playlists(lists)
+            return {"deleted": key}
+        songs = [(s["item"], s["title"]) for s in lists[key]]
+        if args.get("shuffle"):
+            random.shuffle(songs)
+        if args.get("play_now"):
+            queues[g.id].clear()
+        return await _enqueue(req, songs, bool(args.get("play_now"))) | {"playlist": key}
+    if name == "seek":
+        to = bot.parse_time(args["to"]) if args.get("to") not in (None, "") else None
+        if to is None and not args.get("by"):
+            return {"error": "give a time (to) or seconds (by)"}
+        return {"result": await bot.seek_to(g, to=to, by=None if to is not None else int(args["by"]))}
+    if name == "web_search":
+        try:
+            return {"results": await asyncio.to_thread(web, args["query"], args.get("kind") or "web")}
+        except Exception as e:  # ddgs raises when every engine came back empty
+            return {"error": f"search failed: {e}"}
+    if name == "show_image":
+        if url := args.get("url"):
+            found = [{"title": args.get("query") or "", "image": url}]
+        else:
+            try:
+                found = await asyncio.to_thread(web, args.get("query") or "", "images", 12)
+            except Exception as e:
+                return {"error": f"image search failed: {e}"}
+            words = [w for w in re.findall(r"\w+", (args.get("query") or "").lower()) if len(w) > 2]
+            found.sort(key=lambda i: -sum(w in (i["title"] or "").lower() for w in words))  # on-topic pictures first
+        for img in found[:4]:
+            if not (img["image"].startswith("https://") and await asyncio.to_thread(_public, img["image"])):
+                continue
+            if (bot.screen.get(g.id) or {}).get("kind") in ("video", "site"):  # don't stop the video: show it beside
+                bot.show_card(g, req.channel, {"kind": "card", "title": img["title"][:120], "text": "", "image": img["image"],
+                                  "by": req.member.display_name})
+                return {"showing": img["title"], "where": "beside the video"}
+            where = await bot.show_on_screen(g, req.channel, {"image": img["image"], "title": img["title"][:120]},
+                                             req.member.display_name, kind="image", pause=False)
+            return {"showing": img["title"], "where": where}
+        return {"error": "no usable picture found"}
+    if name == "open_link":
+        url = (args.get("url") or "").strip("<> ")
+        if not await asyncio.to_thread(_public, url):
+            return {"error": "that isn't a public website"}
+        if m := bot.YT_VIDEO_RE.search(url):
+            return await run_tool("show_video", {"video_id": m[1]}, req)
+        where = await bot.show_on_screen(g, req.channel, {"url": url, "title": urllib.parse.urlsplit(url).hostname},
+                                         req.member.display_name, kind="site", pause=bool(args.get("has_sound")))
+        return {"opened": url, "where": where}
+    if name == "find_videos":
+        found = await asyncio.to_thread(_videos, args["query"], 8)
+        return {"videos": [{"video_id": v["id"], "title": v["title"], "channel": v["channel"],
+                            "length": bot.clock(v["duration"]) if v["duration"] else None} for v in found]}
+    if name == "show_video":
+        if vid := args.get("video_id"):
+            if not re.fullmatch(r"[\w-]{11}", vid):
+                return {"error": "not a YouTube video id"}
+            v = _found.get(vid) or await asyncio.to_thread(bot.video_info, f"https://www.youtube.com/watch?v={vid}")
+        elif found := await asyncio.to_thread(_videos, args.get("query") or "", 3):
+            v = found[0]
+        else:
+            return {"error": "no video found"}
+        where = await bot.show_on_screen(g, req.channel, v, req.member.display_name)
+        return {"showing": v.get("title"), "channel": v.get("channel"), "where": where}
+    if name == "show_artist":
+        found = await asyncio.to_thread(_yt().search, args["artist"], filter="artists", limit=1)
+        if not found:
+            return {"error": f"no artist found for {args['artist']!r}"}
+        a = await asyncio.to_thread(_yt().get_artist, found[0]["browseId"])
+        thumbs = a.get("thumbnails") or found[0].get("thumbnails") or []
+        card = bot.show_card(g, req.channel, {"kind": "card", "title": a.get("name") or found[0].get("artist"),
+                           "text": (a.get("description") or "")[:900], "image": thumbs[-1]["url"] if thumbs else None,
+                           "by": req.member.display_name})
+        bot.note(g, f"🎤 {req.member.display_name} asked about {card['title']}")
+        return {"showing": card["title"], "has_bio": bool(a.get("description"))}
+    if name == "show_card":
+        card = bot.show_card(g, req.channel, {"kind": "card", "title": str(args["title"])[:120], "text": str(args["text"])[:900],
+                           "by": req.member.display_name})
+        return {"showing": card["title"]}
+    if name == "show_wikipedia":
+        w = await asyncio.to_thread(wikipedia, args["topic"], args.get("lang") or "es")
+        if not w:
+            return {"error": f"nothing on Wikipedia for {args['topic']!r}"}
+        card = bot.show_card(g, req.channel, {"kind": "card", "title": w["title"], "text": w["text"][:900], "image": w["image"],
+                            "by": req.member.display_name})
+        bot.note(g, f"📖 {req.member.display_name} looked up {w['title']}")
+        return {"showing": w["title"], "summary": w["text"][:600]}
+    if name == "show_news":
+        items = await asyncio.to_thread(news, args["topic"], args.get("lang") or "es")
+        if not items:
+            return {"error": "no news found"}
+        card = bot.show_card(g, req.channel, {"kind": "card", "title": f"📰 {args['topic']}", "by": req.member.display_name,
+                            "text": "\n".join(f"• {i['headline']}" for i in items)})
+        bot.note(g, f"📰 {req.member.display_name} asked for news: {args['topic']}")
+        return {"headlines": items}
+    if name == "show_webpage":
+        try:
+            title, text = _page_text(await asyncio.to_thread(_fetch, args["url"]))
+        except (ValueError, OSError) as e:
+            return {"error": f"couldn't open that page: {e}"}
+        if not text:
+            return {"error": "that page has no readable text (it may need a browser)"}
+        card = bot.show_card(g, req.channel, {"kind": "card", "title": title[:120] or args["url"], "text": text[:900],
+                            "by": req.member.display_name})
+        return {"title": title, "text": text[:3000]}
+    if name == "clear_screen":
+        return {"cleared": bot.clear_screen(g)}
+    if name == "get_status":
+        s = bot.guild_state(g)
+        p = s["playing"]
+        return {"playing": p and {"title": p["title"], "channel": p["channel"], "elapsed_s": round(p["elapsed"]),
+                                  "duration_s": p["duration"], "paused": p["paused"]},
+                "volume": s["volume"], "voice_channel": s["channel"],
+                "queue": [{"position": i + 1, "song": it["title"] or it["text"]} for i, it in enumerate(s["queue"][:25])],
+                "queue_length": s["queue_len"], "stream_view_open": bot.stage_open()}
+    if name == "identify_song":
+        if not identify_hook:
+            return {"error": "song identification needs the bot started as Music + voice, with .listen on"}
+        secs = max(5, min(int(args.get("seconds") or 10), 15))
+        await say(req.channel, f"Play it near your mic, listening for {secs} seconds…")
+        wav = await identify_hook(req.member, secs)
+        if not wav:
+            return {"error": "heard nothing from your microphone"}
+        from shazamio import Shazam
+        async with Shazam() as shazam:
+            out = await shazam.recognize(wav)
+        t = out.get("track")
+        return {"title": t["title"], "artist": t["subtitle"]} if t else {"error": "Shazam didn't recognise it"}
+    return {"error": f"unknown tool {name}"}
+
+
+async def handle(text: str, member: discord.Member, channel, from_voice: bool = False):
+    if not CONFIG["ai_enabled"]:
+        if not from_voice:
+            await say(channel, "The AI assistant is off. Turn it on in the app's settings.")
+        return
+    req = Req(member, channel)
+    turn = {"role": "user", "content": f"{member.display_name}: {text}"}
+    msgs = [{"role": "system", "content": system_prompt()}, *history[channel.id], turn]
+    reply = ""
+    bot.note(member.guild, f"🤖 {member.display_name}: {text[:80]}")
+    bot.thinking(member.guild, True)  # soft tone in the voice channel while we work (over music, or alone)
+    try:
+        async with channel.typing():
+            for step in range(MAX_STEPS + 1):
+                m = await chat(msgs, tools=step < MAX_STEPS)  # last round: answer in words, no more tools
+                calls = (m.get("tool_calls") or [])[:MAX_CALLS]
+                msgs.append({"role": "assistant", "content": m.get("content") or "",
+                             **({"tool_calls": calls} if calls else {})})
+                if not calls:
+                    reply = (m.get("content") or "").strip()
+                    break
+                for c in calls:
+                    fn = c["function"]
+                    try:
+                        result = await run_tool(fn["name"], json.loads(fn.get("arguments") or "{}"), req)
+                    except AIError as e:
+                        result = {"error": str(e)}
+                    except Exception as e:  # a tool failing shouldn't kill the whole request
+                        log.exception(f"[ai] tool {fn['name']} failed")
+                        result = {"error": f"{type(e).__name__}: {e}"}
+                    log.info(f"[ai] {fn['name']}({fn.get('arguments')}) -> {str(result)[:200]}")
+                    msgs.append({"role": "tool", "tool_call_id": c["id"], "content": json.dumps(result)[:8000]})
+    except (AIError, aiohttp.ClientError, asyncio.TimeoutError) as e:
+        log.warning(f"[ai] failed: {e}")
+        return await say(channel, f"The AI didn't answer: {e}", error=True)
+    finally:
+        bot.thinking(member.guild, False)
+    history[channel.id].extend([turn, {"role": "assistant", "content": reply}])
+    log.info(f"[ai] {member.display_name}: {text!r} -> {reply!r}")
+    if reply and reply.strip(". ").upper() != "SKIP":
+        await say(channel, reply[:1900])
+        asyncio.create_task(reply_aloud(member, channel, reply, from_voice))
+
+
+follow_up_hook = None  # set by bot_voice: async (member, channel) -> listen to this person's answer, no wake word
+
+
+async def reply_aloud(member, channel, reply: str, from_voice: bool):
+    secs = await bot.speak(member.guild, reply)
+    # it asked something back ("¿cuál?", "which one?"): listen for the answer once it has finished talking
+    if from_voice and follow_up_hook and "?" in reply[-120:]:
+        await asyncio.sleep(secs + 0.3)
+        await follow_up_hook(member, channel)
+
+
+@client.command(name="ai")
+async def ai_command(ctx, *, text: str):
+    await handle(text, ctx.author, ctx.channel)
+
+
+@client.listen("on_message")
+async def on_mention(message: discord.Message):
+    if message.author.bot or not message.guild or client.user not in message.mentions:
+        return
+    if message.content.startswith(CONFIG["prefix"]):
+        return  # a normal command that also mentions the bot
+    text = message.content.replace(f"<@{client.user.id}>", "").replace(f"<@!{client.user.id}>", "").strip()
+    if text:
+        await handle(text, message.author, message.channel)
+
+
+def wav_bytes(chunks: list, rate: int = 16000) -> bytes:
+    """float32 numpy chunks (16 kHz mono) -> WAV file bytes for Shazam."""
+    import numpy as np
+    pcm = (np.clip(np.concatenate(chunks), -1, 1) * 32767).astype(np.int16).tobytes()
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(pcm)
+    return buf.getvalue()

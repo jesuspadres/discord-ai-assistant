@@ -1,0 +1,63 @@
+"""Spoken replies with free, offline Piper voices (Mexican Spanish). Output is ready for Discord: 48 kHz stereo int16."""
+import functools, io, os, re, wave
+
+import numpy as np
+
+MODELS = os.path.expanduser("~/.cache/discord-music-bot/models")  # same folder as the speech-recognition models
+VOICES = {"ald": "vits-piper-es_MX-ald-medium/es_MX-ald-medium.onnx",       # male (fine-tuned from davefx), fast
+          "claude": "vits-piper-es_MX-claude-high/es_MX-claude-high.onnx",  # the other Mexican voice, ~1 s per sentence
+          "en": "vits-piper-en_US-hfc_male-medium/en_US-hfc_male-medium.onnx"}  # male US English, for English replies
+
+# common words decide which voice reads a reply (Spanglish: whichever language has more of them)
+EN_WORDS = set("the and you your is are i i'm it it's this that to for with of on in what here there playing song songs "
+               "next got let me my now up more added queue done just some all be can will we they".split())
+ES_WORDS = set("el la los las de que y en un una es te se con por para pa ya ahí aquí va mi tu lo le del al ese esa "
+               "rolas rola canción canciones listo órale compa puse puro pura mas más bien carnal".split())
+
+
+def language(text: str) -> str:
+    words = re.findall(r"[a-záéíóúñü']+", text.lower())
+    return "en" if sum(w in EN_WORDS for w in words) > sum(w in ES_WORDS for w in words) else "es"
+
+
+@functools.cache
+def voice(name: str):
+    from piper import PiperVoice  # imported lazily: only needed once the bot first speaks
+    return PiperVoice.load(os.path.join(MODELS, VOICES[name]))
+
+
+def clean(text: str) -> str:
+    """What a person would read aloud: no links, markdown or emojis."""
+    text = re.sub(r"https?://\S+", "", text)
+    text = re.sub(r"[*_`~|>#]", "", text)
+    text = re.sub(r"[^\w\s.,;:¡!¿?'\"()%-]", " ", text)  # \w keeps accented letters; drops emojis and symbols
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def synth(text: str, name: str = "ald", speed: float = 1.25) -> bytes:
+    if not (text := clean(text)):
+        return b""
+    buf = io.BytesIO()
+    if language(text) == "en":
+        name = "en"  # an English reply sounds wrong in a Spanish voice (and vice versa)
+    with wave.open(buf, "wb") as w:
+        from piper import SynthesisConfig
+        voice(name).synthesize_wav(text, w, syn_config=SynthesisConfig(length_scale=1 / speed))
+    buf.seek(0)
+    with wave.open(buf) as w:
+        rate, pcm = w.getframerate(), np.frombuffer(w.readframes(w.getnframes()), np.int16)
+    t = np.arange(int(len(pcm) * 48000 / rate)) * rate / 48000  # resample to Discord's 48 kHz
+    mono = np.interp(t, np.arange(len(pcm)), pcm).astype(np.int16)
+    return np.repeat(mono, 2).tobytes()  # duplicate into L/R
+
+
+if __name__ == "__main__":  # self-check
+    assert clean("**Listo, compa!** 🔥 https://x.com ahí van") == "Listo, compa! ahí van", clean("**Listo, compa!** 🔥 ahí van")
+    assert language("Done! I added 12 songs to the queue, enjoy") == "en"
+    assert language("¡Listo, compa! Ahí van 14 belicones pa' la banda") == "es"
+    assert language("Ya quedó, puse the playlist en la queue") == "es"  # Spanglish, mostly Spanish
+    for name in VOICES:
+        normal, fast = (len(synth("Arre pues, ahí te va, compa.", name, s)) / 4 / 48000 for s in (1.0, 1.25))
+        assert 0.8 < fast < normal < 5 and fast / normal < 0.88, (name, normal, fast)
+        print(f"{name}: {normal:.1f} s at normal speed, {fast:.1f} s at 1.25x OK")
+    print("tts OK")

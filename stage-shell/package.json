@@ -1,0 +1,6 @@
+{
+  "name": "music-bot-stream-view",
+  "private": true,
+  "description": "Electron window for the Stream view; Electron itself is installed in %USERPROFILE%\\.cache\\discord-music-bot\\electron",
+  "main": "main.js"
+}
