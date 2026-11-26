@@ -32,6 +32,20 @@ Needs: Python 3.10+, ffmpeg and Node.js on PATH.
 | Onboarding | New members ask "how do I…" and get your procedures, not a guess |
 | Communities and creators | Research on demand, shared screen for watch parties, music for hangouts |
 
+## Download the app (Mac and Windows)
+
+Every push to `main` builds a ready-to-run app (Python, ffmpeg and node inside; no setup):
+[Releases → latest](../../releases/tag/latest).
+
+- **Mac** (Apple Silicon): `Discord-Assistant-mac-arm64.zip`. Unzip, move **Discord Assistant** to Applications.
+  It isn't signed by Apple, so the first time: right-click it → **Open** → **Open**. If macOS says it's damaged, run
+  `xattr -dr com.apple.quarantine "/Applications/Discord Assistant.app"` in Terminal once.
+- **Windows** (64-bit): `Discord-Assistant-windows-x64.zip`. Unzip (right-click → Extract All), open the folder, run
+  **Discord Assistant.exe**. SmartScreen may warn the first time: **More info** → **Run anyway**.
+
+The first start downloads the speech models (~650 MB). Your settings and knowledge files live in
+`Documents/Discord Assistant`; keys stay in the Keychain / Credential Manager. Then follow step 1 below.
+
 ## 1. Create the bot in Discord
 1. https://discord.com/developers/applications -> **New Application**
 2. **Bot** tab -> **Reset Token** -> copy it (keep it secret)

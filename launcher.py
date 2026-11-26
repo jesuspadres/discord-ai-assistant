@@ -11,12 +11,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import keyring
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+if os.path.isdir(os.path.join(HERE, "bin")):  # the downloaded app brings its own ffmpeg and node (for yt-dlp)
+    os.environ["PATH"] = os.path.join(HERE, "bin") + os.pathsep + os.environ.get("PATH", "")
 if sys.platform == "darwin":  # opened from the Dock, macOS gives only the system PATH: no Homebrew ffmpeg / node
     os.environ["PATH"] = os.pathsep.join(
         [d for d in ("/opt/homebrew/bin", "/usr/local/bin") if d not in os.environ.get("PATH", "").split(os.pathsep)]
         + [os.environ.get("PATH", "")])
 sys.path.insert(0, HERE)
-import settings  # noqa: E402
+import models, settings  # noqa: E402
 
 PORT = 8765
 BOT_LOCK_PORT = 8766  # bot.py holds this while running (see INSTANCE_LOCK_PORT there)
@@ -123,6 +125,8 @@ def start(mode: str) -> str | None:
     if mode not in MODES:
         return "Pick music or music + voice."
     python, script = MODES[mode]
+    if fetching["text"]:
+        return fetching["text"] + " The bot can start once they're in."
     if not os.path.exists(os.path.join(HERE, python)):
         return f"{python} is missing; see README for setup."
     if not port_free(BOT_LOCK_PORT):
@@ -261,7 +265,7 @@ def status(stage: bool = False) -> dict:
     log = [l for l in tail(os.path.join(settings.LOG_DIR, "bot.log")) if any(k in l for k in keep)
            and " said " not in l][-25:]  # never show what people said in the app, even with transcripts logged
     return {"running": bool(bot["pid"]), "mode": bot["mode"], "started": bot["started"], "state": state,
-            "exit": last_exit["message"], "has_token": has_key("token"),
+            "exit": last_exit["message"] or fetching["text"], "has_token": has_key("token"),
             "has_ai_key": has_key("ai_key"), "has_elevenlabs_key": has_key("elevenlabs_key"),
             "keys": {k: key_hint(k) for k in KEY_NAMES}, "youtube_signed_in": os.path.exists(YT_LOGIN),
             "wake_word": settings.load()["wake_word"],
@@ -482,7 +486,7 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(400 if err else 200, {"error": err} if err else {"ok": True})
 
 
-ELECTRON = os.path.join(os.path.expanduser("~"), ".cache", "discord-music-bot", "electron", "node_modules", "electron",
+ELECTRON = os.environ.get("ASSISTANT_ELECTRON") or os.path.join(os.path.expanduser("~"), ".cache", "discord-music-bot", "electron", "node_modules", "electron",
                         "dist", "electron.exe" if WINDOWS else "Electron.app/Contents/MacOS/Electron")
 MAC_APP = os.path.expanduser("~/Applications/Discord Assistant.app")  # made by make-mac-app.sh
 # browsers that can open the app as its own window (--app); Chromium-based, for the flags below
@@ -518,6 +522,27 @@ def open_window(path: str = "/", size: str = "1200,840", autoplay: bool = False)
     webbrowser.open(url)
 
 
+fetching = {"text": None}  # what the first-start model download is doing, or None
+
+
+def fetch_models():
+    """First start of the downloaded app: get the speech models (setup-mac.sh does this for a copy set up by hand)."""
+    try:
+        models.download(progress=lambda t: fetching.update(text=t))
+        fetching["text"] = None
+    except OSError as e:  # no internet, disk full: say so, try again next start
+        fetching["text"] = f"Couldn't download the voice models ({e}); check the internet and reopen the app."
+
+
+def first_start():
+    if settings.DATA != HERE and not os.path.isdir(kb := os.path.join(settings.DATA, "knowledge")):
+        import shutil
+        shutil.copytree(os.path.join(HERE, "knowledge"), kb)  # the example knowledge file, yours to replace
+    if models.missing():
+        fetching["text"] = "Downloading the voice models…"
+        threading.Thread(target=fetch_models, daemon=True).start()
+
+
 def idle_exit(server):
     """Quit the app once its windows are closed. The bot keeps running; reopening reconnects."""
     while True:
@@ -543,6 +568,7 @@ if __name__ == "__main__":
             open_window()
         sys.exit()
     reattach()
+    first_start()
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     threading.Thread(target=idle_exit, args=(server,), daemon=True).start()
     if not serve_only:

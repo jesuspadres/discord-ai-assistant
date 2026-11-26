@@ -5,7 +5,8 @@
 const { app, BrowserWindow, WebContentsView, ipcMain, safeStorage, session, shell } = require("electron");
 const fs = require("fs"), path = require("path");
 
-// Discord Assistant.app (made by make-mac-app.sh) runs this with ASSISTANT_HOME set and no address: it is the app
+// Discord Assistant.app (make-mac-app.sh, or the downloaded app: packaging/build.py) runs this with ASSISTANT_HOME set
+// and no address: it is the app
 const HOME = process.env.ASSISTANT_HOME;
 const url = process.argv.find(a => /^http:\/\/127\.0\.0\.1:\d+\//.test(a)) ||
   (HOME ? "http://127.0.0.1:8765/" : "http://127.0.0.1:8765/stage");
@@ -302,8 +303,10 @@ async function startApp() {
     const logs = path.join(require("os").homedir(), ".cache", "discord-music-bot", "logs");
     fs.mkdirSync(logs, { recursive: true });
     const log = fs.openSync(path.join(logs, "app.log"), "a");
-    require("child_process").spawn(path.join(HOME, ".venv", "bin", "python"), ["launcher.py", "--serve-only"],
-      { cwd: HOME, detached: true, stdio: ["ignore", log, log] }).unref();
+    const py = process.platform === "win32" ? path.join(HOME, ".venv", "Scripts", "pythonw.exe")  // no console window
+                                            : path.join(HOME, ".venv", "bin", "python");
+    require("child_process").spawn(py, ["launcher.py", "--serve-only"],
+      { cwd: HOME, detached: true, windowsHide: true, stdio: ["ignore", log, log] }).unref();
     for (let i = 0; i < 100 && !(await answers()); i++) await new Promise(r => setTimeout(r, 200));
   }
   openApp();

@@ -534,7 +534,7 @@ async def chat(messages: list, tools: bool = True) -> dict:
     return data["choices"][0]["message"]
 
 
-PLAYLISTS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "playlists.json")
+PLAYLISTS_PATH = os.path.join(bot.settings.DATA, "playlists.json")
 
 
 def _load_playlists() -> dict:

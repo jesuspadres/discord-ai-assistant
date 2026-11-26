@@ -7,9 +7,8 @@ import discord
 import bot
 from bot import client
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-KNOWLEDGE_DIR = os.path.join(HERE, "knowledge")
-REMINDERS_PATH = os.path.join(HERE, "reminders.json")
+KNOWLEDGE_DIR = os.path.join(bot.settings.DATA, "knowledge")
+REMINDERS_PATH = os.path.join(bot.settings.DATA, "reminders.json")
 MAX_REMINDERS = 50   # pending per server
 log = logging.getLogger("discord.assistant")
 meeting_hook = None  # set by bot_voice: async (req, action) -> dict; meeting notes need the voice add-on

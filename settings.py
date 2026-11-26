@@ -1,7 +1,11 @@
 """Bot settings, stored in config.json next to this file. Shared by the bot (bot.py) and the app (launcher.py)."""
 import json, os, re
 
-PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
+# your settings, playlists, reminders and knowledge files: next to the code, or (the downloaded app, whose own folder
+# is read-only) ~/Documents/Discord Assistant, which the app passes in ASSISTANT_DATA
+DATA = os.environ.get("ASSISTANT_DATA") or os.path.dirname(os.path.abspath(__file__))
+os.makedirs(DATA, exist_ok=True)
+PATH = os.path.join(DATA, "config.json")
 # logs live outside this (OneDrive-synced) folder; ~/.cache because Store Python can't write to its real AppData
 LOG_DIR = os.path.join(os.path.expanduser("~"), ".cache", "discord-music-bot", "logs")
 os.makedirs(LOG_DIR, mode=0o700, exist_ok=True)  # Mac: only your account can read the logs

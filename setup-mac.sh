@@ -33,23 +33,7 @@ echo "== Stream view window (Electron)"
   node "$CACHE/electron/node_modules/electron/install.js"
 
 echo "== Voice models (speech recognition, wake word, Piper voices)"
-REL=https://github.com/k2-fsa/sherpa-onnx/releases/download
-for m in asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8 \
-         kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01 \
-         tts-models/vits-piper-es_MX-ald-medium \
-         tts-models/vits-piper-es_MX-claude-high \
-         tts-models/vits-piper-en_US-hfc_male-medium \
-         tts-models/vits-piper-en_US-hfc_female-medium \
-         tts-models/vits-piper-en_GB-alan-medium; do
-  name="$(basename "$m")"
-  if [ -d "$CACHE/models/$name" ]; then echo "   $name: already there"; continue; fi
-  echo "   downloading $name"
-  curl -fL --progress-bar "$REL/$m.tar.bz2" | tar -xj -C "$CACHE/models"
-done
-
-# speech detector (tells talking from background noise): a single file, not an archive
-[ -f "$CACHE/models/silero_vad.onnx" ] || curl -fL --progress-bar -o "$CACHE/models/silero_vad.onnx" \
-  "$REL/asr-models/silero_vad.onnx"
+.venv/bin/python models.py
 
 chmod +x "Music Bot.command"
 bash make-mac-app.sh

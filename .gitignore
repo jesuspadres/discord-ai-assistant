@@ -16,3 +16,5 @@ runtime.json
 
 # Electron shell
 stage-shell/node_modules/
+build/
+dist/

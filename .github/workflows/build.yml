@@ -1,0 +1,48 @@
+# Every push to main builds the downloadable app for Mac and Windows (packaging/build.py) and puts both
+# on the "latest" release: https://github.com/<owner>/<repo>/releases/tag/latest
+name: Build apps
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: build-apps
+  cancel-in-progress: true  # a newer push replaces a build still running
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: astral-sh/setup-uv@v6
+      - run: uv python install 3.12
+      - run: uv run --no-project --python 3.12 --with imageio-ffmpeg python packaging/build.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-${{ matrix.os }}
+          path: dist/*.zip
+          compression-level: 0  # already zipped
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          R: ${{ github.repository }}
+        run: |
+          gh release delete latest -R "$R" --cleanup-tag -y || true
+          gh release create latest dist/*.zip -R "$R" --target "$GITHUB_SHA" --prerelease \
+            --title "Discord Assistant (latest build)" \
+            --notes "Built from ${GITHUB_SHA::7}. Download the zip for your computer, unzip, open Discord Assistant. See the README for the first-open steps."
