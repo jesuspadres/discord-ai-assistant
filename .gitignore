@@ -7,6 +7,7 @@ __pycache__/
 # personal settings and data (made by the app; defaults live in settings.py)
 config.json
 playlists.json
+reminders.json
 runtime.json
 
 # logs and generated audio

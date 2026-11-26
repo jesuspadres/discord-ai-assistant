@@ -1,11 +1,23 @@
+// The app's own windows: the control app (launcher.py serving http://127.0.0.1:8765/) and the Stream view (/stage).
 // Stream view in its own Electron window. Videos the AI puts up play on the real youtube.com watch page
 // (laid over the video area, showing only the player), so even videos whose owners block embedding play
 // in full quality. Started by the app (launcher.py): electron.exe stage-shell http://127.0.0.1:8765/stage
-const { app, BrowserWindow, WebContentsView, ipcMain, session, shell } = require("electron");
+const { app, BrowserWindow, WebContentsView, ipcMain, safeStorage, session, shell } = require("electron");
 const fs = require("fs"), path = require("path");
 
-const url = process.argv.find(a => /^http:\/\/127\.0\.0\.1:\d+\/stage/.test(a)) || "http://127.0.0.1:8765/stage";
+// Discord Assistant.app (made by make-mac-app.sh) runs this with ASSISTANT_HOME set and no address: it is the app
+const HOME = process.env.ASSISTANT_HOME;
+const url = process.argv.find(a => /^http:\/\/127\.0\.0\.1:\d+\//.test(a)) ||
+  (HOME ? "http://127.0.0.1:8765/" : "http://127.0.0.1:8765/stage");
 const appOrigin = new URL(url).origin;
+const isApp = new URL(url).pathname === "/";  // the control app rather than the Stream view
+// --signin=youtube: started by the app's "Sign in" button; signs in, saves the login, quits (no window of its own)
+const signinSite = (process.argv.find(a => a.startsWith("--signin=")) || "").slice(9);
+if (signinSite) app.setPath("userData", app.getPath("userData") + "-signin");  // never shares the Stream view's profile
+else if (isApp) {  // its own profile, so it can run beside the Stream view without the two fighting over one
+  app.setName("Discord Assistant");
+  app.setPath("userData", app.getPath("userData") + "-app");
+}
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");  // AI-picked videos start with sound
 // keep drawing while another app covers the window: Chromium stops painting windows Windows says are hidden,
 // and Discord's screen share then shows black
@@ -88,7 +100,9 @@ ipcMain.handle("video:cmd", (_e, c) => {
   const num = x => (x !== null && x !== undefined && Number.isFinite(+x) ? +x : null);
   const seek = num(c.seek), by = num(c.by), vol = num(c.volume);
   let js = "";
-  if (seek !== null || by !== null)
+  if (c.play === true || c.play === false)  // pause / resume from the app
+    js = c.play ? "if (p && p.playVideo) p.playVideo(); else v.play();" : "if (p && p.pauseVideo) p.pauseVideo(); else v.pause();";
+  else if (seek !== null || by !== null)
     js = `const t = ${seek !== null ? seek : `Math.max(0, (p && p.getCurrentTime ? p.getCurrentTime() : v.currentTime) + ${by})`};
           if (p && p.seekTo) p.seekTo(t, true); else v.currentTime = t;`;
   else if (vol !== null)
@@ -99,17 +113,22 @@ ipcMain.handle("video:cmd", (_e, c) => {
     if (!p && !v) return; ${js} })()`).catch(() => {});
 });
 ipcMain.handle("video:bounds", (_e, rect) => { if (video) video.setBounds(rect); });
+ipcMain.handle("video:state", async () => video && video.webContents.executeJavaScript(  // where the video is, for the app
+  `(() => { const v = document.querySelector("video.html5-main-video") || document.querySelector("video");
+    return v && Number.isFinite(v.duration) ? { t: v.currentTime, d: v.duration, paused: v.paused } : null; })()`).catch(() => null));
 ipcMain.handle("video:hide", () => closeVideo());
 
-// "Sign in to YouTube": Google refuses sign-in inside app windows ("this browser may not be secure"), so the
-// person signs in in a real Edge (or, on a Mac, Chrome/Edge) window with its own separate profile. Once YouTube shows them signed in, its
-// YouTube/Google login cookies are copied into this window's saved session and that Edge window is closed.
+// Sign-ins (the app's Keys & accounts page). Google refuses sign-in inside app windows ("this browser may not be
+// secure"), so the person signs in in a real Edge / Chrome window with its own separate profile. Once YouTube shows
+// them signed in, the YouTube/Google login cookies are saved to LOGIN_FILE, encrypted with the system keychain
+// (safeStorage), and that window is closed. The Stream view loads the file, and forgets the login when it's deleted.
 const EDGE = ["C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
               "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
               "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
               "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"].find(p => fs.existsSync(p));
-const SIGNIN_PROFILE = path.join(require("os").homedir(), ".cache", "discord-music-bot", "youtube-signin");
-let signingIn = false;
+const CACHE = path.join(require("os").homedir(), ".cache", "discord-music-bot");
+const SIGNIN_PROFILE = path.join(CACHE, "youtube-signin");
+const LOGIN_FILE = path.join(CACHE, "signins", "youtube.bin");  // launcher.py checks / deletes it
 
 // Edge's DevTools over --remote-debugging-pipe: no network port, only this process can talk to it.
 // Messages are JSON ending in \0, written to Edge's fd 3 and read from its fd 4.
@@ -131,10 +150,19 @@ function devtools(edge) {
   });
 }
 
-async function copyLogin(cookies) {
+const LOGIN_DOMAINS = /(^|\.)(youtube|google)\.com$/;
+function saveLogin(cookies) {
+  fs.mkdirSync(path.dirname(LOGIN_FILE), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(LOGIN_FILE, safeStorage.encryptString(JSON.stringify(cookies.filter(c => LOGIN_DOMAINS.test(c.domain)))),
+                   { mode: 0o600 });
+}
+function readLogin() {
+  try { return JSON.parse(safeStorage.decryptString(fs.readFileSync(LOGIN_FILE))); } catch { return null; }
+}
+async function copyLogin(cookies) {  // into the Stream view's YouTube session
   const s = session.fromPartition(YT_PARTITION);
   const sameSite = { Strict: "strict", Lax: "lax", None: "no_restriction" };
-  for (const c of cookies.filter(c => /(^|\.)(youtube|google)\.com$/.test(c.domain))) {
+  for (const c of cookies.filter(c => LOGIN_DOMAINS.test(c.domain))) {
     await s.cookies.set({
       url: `https://${c.domain.replace(/^\./, "")}${c.path || "/"}`, name: c.name, value: c.value,
       domain: c.domain.startsWith(".") ? c.domain : undefined, path: c.path, secure: c.secure, httpOnly: c.httpOnly,
@@ -143,9 +171,8 @@ async function copyLogin(cookies) {
   }
 }
 
-ipcMain.handle("youtube:signin", async () => {
-  if (signingIn || !EDGE) return;
-  signingIn = true;
+async function signIn() {
+  if (!EDGE) return;
   const edge = require("child_process").spawn(EDGE, [
     `--user-data-dir=${SIGNIN_PROFILE}`, "--remote-debugging-pipe", "--no-first-run", "--new-window",
     "https://accounts.google.com/ServiceLogin?service=youtube&continue=" + encodeURIComponent("https://www.youtube.com/")],
@@ -156,18 +183,33 @@ ipcMain.handle("youtube:signin", async () => {
       await new Promise(r => setTimeout(r, 2000));
       const { cookies } = await cdp("Storage.getCookies").catch(() => ({ cookies: [] }));
       if (cookies.some(c => c.name === "SAPISID" && /youtube\.com$/.test(c.domain))) {
-        await copyLogin(cookies);
+        saveLogin(cookies);
         await cdp("Browser.close").catch(() => {});
         break;
       }
     }
   } finally {
-    signingIn = false;
     if (edge.exitCode === null) edge.kill();
   }
-});
-ipcMain.handle("youtube:signedIn", async () =>
-  (await session.fromPartition(YT_PARTITION).cookies.get({ domain: ".youtube.com", name: "SAPISID" })).length > 0);
+}
+
+// the Stream view follows LOGIN_FILE: signed in from the app -> use it; signed out (file deleted) -> forget it
+async function followLogin() {
+  const s = session.fromPartition(YT_PARTITION);
+  const had = await s.cookies.get({ domain: ".youtube.com", name: "SAPISID" });
+  if (!fs.existsSync(LOGIN_FILE) && had.length && !fs.existsSync(path.dirname(LOGIN_FILE)))
+    saveLogin((await s.cookies.get({})).map(c => ({ ...c, expires: c.expirationDate,  // Electron's shape -> Chrome's
+      sameSite: { strict: "Strict", lax: "Lax", no_restriction: "None" }[c.sameSite] })));  // signed in here before: keep it
+  const apply = async () => {
+    const login = readLogin();
+    if (login) return copyLogin(login);
+    for (const c of await s.cookies.get({}))
+      if (LOGIN_DOMAINS.test(c.domain))
+        await s.cookies.remove(`https://${c.domain.replace(/^\./, "")}${c.path || "/"}`, c.name).catch(() => {});
+  };
+  await apply();
+  fs.watchFile(LOGIN_FILE, { interval: 2000 }, () => apply());
+}
 
 // live websites (site:show) must never reach your PC or home network: block local addresses up front, and if a
 // site's name turns out to point at one (DNS rebinding), blank the view
@@ -177,8 +219,8 @@ function isLocal(h) {  // a host name or IP address on this PC / the home networ
   return /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|0\.)/.test(h)
     || h === "localhost" || /\.(local|localhost|internal|lan|home|arpa)$/.test(h);
 }
-function guardWeb() {
-  const web = session.fromPartition("persist:web");
+function guardWeb(partition = "persist:web") {
+  const web = session.fromPartition(partition);
   web.webRequest.onBeforeRequest((d, done) => {
     let host = "";
     try { host = new URL(d.url).hostname; } catch {}
@@ -191,8 +233,47 @@ function guardWeb() {
   });
 }
 
+// --render=<url>: the bot's read_webpage for pages that build their text with JavaScript (listings, scores, shops).
+// Loads it in a hidden window behind the same local-address guard, prints {title, text} as JSON, quits. No window
+// is shown and nothing is kept (an in-memory session).
+const renderUrl = (process.argv.find(a => a.startsWith("--render=")) || "").slice(9);
+
+function render(to) {
+  if (process.platform === "darwin") app.dock.hide();
+  const partition = "render";  // no "persist:": forgotten on quit
+  const s = session.fromPartition(partition);
+  s.setUserAgent(chromeUA());  // sites serve "Electron" a stripped page or nothing
+  guardWeb(partition);
+  let reachedLocal = false;  // a name that pointed at this PC or the home network (DNS rebinding): send nothing back
+  s.webRequest.onResponseStarted(d => { if (d.ip && isLocal(d.ip)) reachedLocal = true; });
+  const w = new BrowserWindow({ show: false, width: 1280, height: 2000,
+                                webPreferences: { partition, sandbox: true, backgroundThrottling: false } });
+  w.webContents.setAudioMuted(true);
+  w.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  const done = out => { process.stdout.write(JSON.stringify(out) + "\n"); app.exit(0); };
+  setTimeout(() => done({ error: "the page took too long" }), 25000);
+  w.webContents.once("did-finish-load", () => setTimeout(async () => {  // give its scripts a moment to fill it in
+    const page = await w.webContents.executeJavaScript(
+      "({ title: document.title, text: (document.body && document.body.innerText) || '' })").catch(e => ({ error: String(e) }));
+    done(reachedLocal ? { error: "that page reached a local address" } : page);
+  }, 4000));
+  w.loadURL(to).catch(e => done({ error: String(e.message || e) }));
+}
+
 app.whenReady().then(() => {
+  if (renderUrl) return /^https?:\/\//.test(renderUrl) ? render(renderUrl) : app.exit(1);
+  if (signinSite) return signinSite === "youtube" ? signIn().finally(() => app.quit()) : app.exit(1);
+  if (isApp) return HOME ? startApp() : openApp();
+  // one Stream view: opening it again brings the open one to the front instead of starting another
+  if (!app.requestSingleInstanceLock()) return app.quit();
+  app.on("second-instance", () => {
+    if (!win) return;
+    if (win.isMinimized()) win.restore();
+    win.show(); win.focus();
+    if (process.platform === "darwin") app.focus({ steal: true });
+  });
   session.fromPartition(YT_PARTITION).setUserAgent(chromeUA());
+  followLogin();
   guardWeb();
   win = new BrowserWindow({
     width: 1600, height: 900, title: "Stream view", backgroundColor: "#120C2E", autoHideMenuBar: true,
@@ -212,6 +293,39 @@ app.whenReady().then(() => {
     win.on(ev, () => win.webContents.send("video:refit"));
 });
 app.on("window-all-closed", () => app.quit());
+
+// opened as Discord Assistant.app: start the app's Python side if it isn't running (it serves the page and runs the
+// bot), wait for it, then show the window. Clicking the Dock icon later just shows the window again.
+const answers = () => new Promise(ok => require("http").get(url, r => { r.resume(); ok(true); }).on("error", () => ok(false)));
+async function startApp() {
+  if (!(await answers())) {
+    const logs = path.join(require("os").homedir(), ".cache", "discord-music-bot", "logs");
+    fs.mkdirSync(logs, { recursive: true });
+    const log = fs.openSync(path.join(logs, "app.log"), "a");
+    require("child_process").spawn(path.join(HOME, ".venv", "bin", "python"), ["launcher.py", "--serve-only"],
+      { cwd: HOME, detached: true, stdio: ["ignore", log, log] }).unref();
+    for (let i = 0; i < 100 && !(await answers()); i++) await new Promise(r => setTimeout(r, 200));
+  }
+  openApp();
+}
+app.on("activate", () => { if (isApp && !BrowserWindow.getAllWindows().length) openApp(); });
+
+// the control app: just the app's page, in a real window (no browser tab, never slowed down in the background)
+function openApp() {
+  const w = new BrowserWindow({
+    width: 1200, height: 840, minWidth: 420, minHeight: 500, title: "Discord Assistant", backgroundColor: "#1C1442",
+    autoHideMenuBar: true, webPreferences: { contextIsolation: true, sandbox: true, backgroundThrottling: false },
+  });
+  // only ever the app's own page; links (a song, a source) open in the normal browser
+  w.webContents.on("will-navigate", (e, to) => {
+    if (new URL(to).origin !== appOrigin) { e.preventDefault(); shell.openExternal(to); }
+  });
+  w.webContents.setWindowOpenHandler(({ url: to }) => {
+    if (/^https?:/.test(to)) shell.openExternal(to);
+    return { action: "deny" };
+  });
+  w.loadURL(url);
+}
 
 // selfcheck: STREAM_VIEW_SELFTEST=<file> makes the window report what the YouTube view is doing, then quit
 if (process.env.STREAM_VIEW_SELFTEST) setTimeout(async () => {

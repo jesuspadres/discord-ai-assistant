@@ -10,6 +10,8 @@ import bot
 import discord
 
 bot.CONFIG["card_refresh"] = 5  # the bot never edits faster than every 5 s
+bot.CONFIG["intros"] = ["Sure!"]  # your own config may have none; the checks below look for one
+bot.CONFIG.update(tts_engine="piper", stt_engine="local")  # self-checks never spend ElevenLabs credits
 
 
 class Msg:
@@ -108,8 +110,21 @@ async def main():
     await bot.speak(guild, "x")
     level = int.from_bytes(song.inject[-2:], "little", signed=True)
     assert level == 3000, f"{level} (1000 x 1.5 voice / 0.5 music volume, so it comes out at 1.5x after the music's 50%)"
+    # music paused (someone said "pause"): the reply is still spoken, the song doesn't move on, and stays paused after
+    song.inject, song.hold = b"", False
+    tts.synth = lambda *a: (b"\xe8\x03" * 2) * 9600  # 0.2 s of speech
+    vc.pause()
+    secs = await bot.speak(guild, "Champions League: nine games today.")
+    assert secs > 0 and not vc.paused and song.hold and song.inject, "paused music must not mute the reply"
+    for _ in range(50):
+        if vc.paused:
+            break
+        await asyncio.sleep(0.05)
+    assert vc.paused and not song.hold and not song.inject, "back to paused once the reply has been said"
+    vc.resume()  # the checks below expect the song playing
     tts.synth, (vc.source.volume, bot.CONFIG["tts_volume"]) = real_synth, saved
     song.inject = b""
+    print("reply spoken over paused music, which stays paused OK")
     await bot.refresh(guild)  # the card may have refreshed while the music was at 50% for this check
     e = msg.embed
     print("voice volume independent of music volume OK")
@@ -273,6 +288,8 @@ async def main():
     try:
         await bot.queue_up(ctx, "https://www.youtube.com/watch?v=saYGiwAv9FU", now=True)  # AAA episode: Sports
         assert bot.screen[9]["id"] == "saYGiwAv9FU" and not connects, "a sports video goes on the screen"
+        assert bot.active([g3, SimpleNamespace(id=99, voice_client=None)]) == [g3], \
+            "in no voice channel, but showing a video: the Stream view must still get it"
         await bot.queue_up(ctx, "https://youtu.be/dQw4w9WgXcQ", now=True)  # a music video: a song
         assert connects and bot.screen[9]["id"] == "saYGiwAv9FU", "a music link plays as a song"
     finally:
@@ -301,6 +318,14 @@ async def main():
     assert (await bot.seek_to(g4, by=30)).startswith("⏩") and bot.screen[10]["cmd"] == {"n": 1, "by": 30}
     assert await bot.app_action(g4, {"action": "volume", "value": 40}) is None
     assert bot.screen[10]["cmd"] == {"n": 2, "volume": 40} and bot.volume_of(g4) == 40
+    # the app's player for a video on screen: the Stream view reports where it is; pause / resume go back to it
+    assert await bot.app_action(g4, {"action": "video_progress", "id": "saYGiwAv9FU", "t": 12.5, "d": 300}) is None
+    assert bot.screen[10]["progress"] == {"t": 12.5, "d": 300.0, "paused": False}
+    assert await bot.app_action(g4, {"action": "video_pause"}) is None
+    assert bot.screen[10]["cmd"] == {"n": 3, "play": False} and bot.screen[10]["progress"]["paused"]
+    await bot.app_action(g4, {"action": "video_progress", "id": "someOtherId", "t": 1, "d": 2})
+    assert bot.screen[10]["progress"]["t"] == 12.5, "a report about a video that's no longer up is ignored"
+    assert await bot.app_action(g4, {"action": "video_resume"}) is None and bot.screen[10]["cmd"]["play"] is True
     bot.show_card(g4, chan, {"kind": "card", "title": "Who is Pagano", "text": "A luchador."})
     assert bot.screen[10]["kind"] == "video" and bot.screen[10]["side"]["title"] == "Who is Pagano", "beside the video"
     bot.clear_screen(g4)
@@ -324,6 +349,31 @@ async def main():
     assert not bot.screen_cmd(g4, by=30) and bot.volume_of(g4) != 40, "seek / volume don't go to an unseen video"
     bot.screen.pop(10)
     print("Stream view closed: Discord widgets instead of the screen OK")
+    # everyone left the voice channel: the bot leaves after a short grace, not if someone is (or comes) back
+    left, real_wait = [], bot.EMPTY_LEAVE
+    bot.EMPTY_LEAVE = 0.1
+    other_bot = SimpleNamespace(bot=True)
+    vchan = SimpleNamespace(name="General", voice_states={})
+    g5 = SimpleNamespace(id=11, name="Test", get_member=lambda uid: other_bot if uid == 77 else None,
+                         voice_client=SimpleNamespace(channel=vchan, stop=lambda: None,
+                                                      disconnect=lambda: asyncio.sleep(0, left.append(1))))
+    someone = SimpleNamespace(guild=g5)
+    vchan.voice_states = {77: None}  # just another bot: nobody to play for
+    await bot.leave_when_alone(someone)
+    await asyncio.sleep(0.25)
+    assert left == [1], "alone (bots don't count): leaves"
+    vchan.voice_states = {5: None}  # a person the bot doesn't know yet (no members intent) counts
+    await bot.leave_when_alone(someone)
+    await asyncio.sleep(0.25)
+    assert left == [1], "someone is there: stays"
+    vchan.voice_states = {}
+    await bot.leave_when_alone(someone)  # they drop out...
+    vchan.voice_states = {5: None}
+    await bot.leave_when_alone(someone)  # ...and come right back within the grace time
+    await asyncio.sleep(0.25)
+    assert left == [1] and 11 not in bot.leaving, "back in time: stays"
+    bot.EMPTY_LEAVE = real_wait
+    print("leaves an empty voice channel (after a grace time) OK")
     print(discord.__title__, "card + buttons OK")
 
 

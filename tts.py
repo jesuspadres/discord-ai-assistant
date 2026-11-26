@@ -6,7 +6,9 @@ import numpy as np
 MODELS = os.path.expanduser("~/.cache/discord-music-bot/models")  # same folder as the speech-recognition models
 VOICES = {"ald": "vits-piper-es_MX-ald-medium/es_MX-ald-medium.onnx",       # male (fine-tuned from davefx), fast
           "claude": "vits-piper-es_MX-claude-high/es_MX-claude-high.onnx",  # the other Mexican voice, ~1 s per sentence
-          "en": "vits-piper-en_US-hfc_male-medium/en_US-hfc_male-medium.onnx"}  # male US English, for English replies
+          "hfc_male": "vits-piper-en_US-hfc_male-medium/en_US-hfc_male-medium.onnx",  # English replies (settings.PIPER_VOICES)
+          "hfc_female": "vits-piper-en_US-hfc_female-medium/en_US-hfc_female-medium.onnx",
+          "alan": "vits-piper-en_GB-alan-medium/en_GB-alan-medium.onnx"}
 
 # common words decide which voice reads a reply (Spanglish: whichever language has more of them)
 EN_WORDS = set("the and you your is are i i'm it it's this that to for with of on in what here there playing song songs "
@@ -28,18 +30,21 @@ def voice(name: str):
 
 def clean(text: str) -> str:
     """What a person would read aloud: no links, markdown or emojis."""
+    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)  # [Fandango](https://...) is read as "Fandango"
     text = re.sub(r"https?://\S+", "", text)
     text = re.sub(r"[*_`~|>#]", "", text)
     text = re.sub(r"[^\w\s.,;:¡!¿?'\"()%-]", " ", text)  # \w keeps accented letters; drops emojis and symbols
     return re.sub(r"\s+", " ", text).strip()
 
 
-def synth(text: str, name: str = "ald", speed: float = 1.25) -> bytes:
+def synth(text: str, name: str = "ald", speed: float = 1.25, lang: str | None = None, en: str = "hfc_male") -> bytes:
+    """name: the Spanish voice, en: the English one. lang "en" / "es" forces that language; None picks it from the
+    words of the reply."""
     if not (text := clean(text)):
         return b""
     buf = io.BytesIO()
-    if language(text) == "en":
-        name = "en"  # an English reply sounds wrong in a Spanish voice (and vice versa)
+    if (lang or language(text)) == "en":
+        name = en  # an English reply sounds wrong in a Spanish voice (and vice versa)
     with wave.open(buf, "wb") as w:
         from piper import SynthesisConfig
         voice(name).synthesize_wav(text, w, syn_config=SynthesisConfig(length_scale=1 / speed))
@@ -52,12 +57,17 @@ def synth(text: str, name: str = "ald", speed: float = 1.25) -> bytes:
 
 
 if __name__ == "__main__":  # self-check
+    assert clean("See [Fandango](https://f.com/x?a=1) now") == "See Fandango now", clean("See [Fandango](https://f.com/x) now")
     assert clean("**Listo, compa!** 🔥 https://x.com ahí van") == "Listo, compa! ahí van", clean("**Listo, compa!** 🔥 ahí van")
     assert language("Done! I added 12 songs to the queue, enjoy") == "en"
     assert language("¡Listo, compa! Ahí van 14 belicones pa' la banda") == "es"
     assert language("Ya quedó, puse the playlist en la queue") == "es"  # Spanglish, mostly Spanish
+    import settings
+    assert set(VOICES) == set(settings.PIPER_VOICES), "every voice the app offers has a file, and the reverse"
     for name in VOICES:
-        normal, fast = (len(synth("Arre pues, ahí te va, compa.", name, s)) / 4 / 48000 for s in (1.0, 1.25))
+        lang = settings.PIPER_VOICES[name][0]
+        line = "Arre pues, ahí te va, compa." if lang == "es" else "Alright, here it comes, friend."
+        normal, fast = (len(synth(line, name, s, lang, name)) / 4 / 48000 for s in (1.0, 1.25))
         assert 0.8 < fast < normal < 5 and fast / normal < 0.88, (name, normal, fast)
         print(f"{name}: {normal:.1f} s at normal speed, {fast:.1f} s at 1.25x OK")
     print("tts OK")

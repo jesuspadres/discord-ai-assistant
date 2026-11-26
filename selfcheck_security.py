@@ -1,6 +1,6 @@
 """Checks the safety rules: who may control the bot, what web text may trigger, which addresses the bot may fetch,
 and that logs keep what people say out. Run: .venv\\Scripts\\python selfcheck_security.py"""
-import asyncio, os, subprocess, sys, urllib.error
+import asyncio, json, os, subprocess, sys, urllib.error
 from types import SimpleNamespace
 
 sys.stdout.reconfigure(encoding="utf-8")
@@ -16,6 +16,7 @@ async def main():
     r_in, r_out = ai.Req(inside, None), ai.Req(outside, None)
     assert ai._blocked("control", {"action": "stop"}, r_out) and not ai._blocked("control", {"action": "stop"}, r_in)
     assert not ai._blocked("web_search", {"query": "x"}, r_out), "lookups are open to everyone"
+    assert not ai._blocked("read_webpage", {"url": "https://x.com"}, r_out), "reading a page shows nothing, so it's a lookup"
     assert ai._blocked("delete_playlist", {"name": "gym"}, r_out)
     assert ai._blocked("show_card", {"title": "x"}, r_out), "only the channel puts things on the shared screen"
     for name in ("stop", "test", "help"):
@@ -56,6 +57,19 @@ async def main():
     assert out == "[true,true,true,true,true,true,false,false,false,false]", out
     assert "cancel: isLocal(host) ||" in js, "local addresses are blocked for every scheme (WebSockets too)"
     print("Stream view websites can't reach the home network OK")
+
+    # 4c) pages the AI reads through the hidden browser (read_webpage on JavaScript pages): same guard, nothing returned
+    import launcher
+    if os.path.exists(launcher.ELECTRON):
+        for url in ("http://127.0.0.1:8765/", "http://192.168.1.1/", "http://localtest.me:8765/"):  # last: a public name for this PC
+            out = subprocess.run([launcher.ELECTRON, os.path.join(os.path.dirname(__file__), "stage-shell"), f"--render={url}"],
+                                 capture_output=True, text=True, timeout=40).stdout.strip().splitlines()[-1]
+            assert "error" in json.loads(out) and "text" not in json.loads(out), (url, out)
+        assert await ai.run_tool("read_webpage", {"url": "http://127.0.0.1:8765/"}, r_in) == \
+            {"error": "that isn't a public website"}, "refused before any browser starts"
+        print("hidden-browser page reads can't reach the home network OK")
+    else:
+        print("hidden-browser page reads: skipped (Electron isn't installed)")
 
     # 3) logs are outside the OneDrive folder and hide what people said
     assert "OneDrive" not in settings.LOG_DIR and os.path.isdir(settings.LOG_DIR)

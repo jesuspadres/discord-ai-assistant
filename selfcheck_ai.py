@@ -1,12 +1,13 @@
 """Offline test of the AI assistant: a fake OpenAI-compatible server plays the model, the music tools are real
 (YouTube Music search/radio), Discord is faked. Costs nothing. Run: .venv\\Scripts\\python selfcheck_ai.py"""
-import asyncio, json, os, sys
+import asyncio, json, os, sys, time
 from types import SimpleNamespace
 
 from aiohttp import web
 
 sys.stdout.reconfigure(encoding="utf-8")
 import ai, bot, launcher, settings  # noqa: E402
+bot.CONFIG.update(tts_engine="piper", stt_engine="local")  # self-checks never spend ElevenLabs credits
 
 script = []   # what the fake model answers, in order: functions of the request body
 seen = []     # request bodies the fake server received
@@ -47,7 +48,7 @@ async def main():
     await runner.setup()
     await web.TCPSite(runner, "127.0.0.1", 8797).start()
 
-    bot.CONFIG.update(ai_enabled=True, ai_base_url="http://127.0.0.1:8797/v1", ai_model="fake-flash",
+    bot.CONFIG.update(ai_enabled=True, ai_base_url="http://127.0.0.1:8797/v1", ai_model="fake-flash", intros=["Sure!"],
                       tts_enabled=False)  # no voice channel here; speaking is tested in selfcheck_card
     ai.keyring = SimpleNamespace(get_password=lambda *a: "test-key")
     bot.prefetch = lambda gid: None
@@ -60,22 +61,57 @@ async def main():
     member = SimpleNamespace(display_name="Jessy", guild=guild, voice=SimpleNamespace(channel=vc.channel))  # in the bot's channel
     chan = Chan()
 
-    # 1) playlist from a song: radio -> queue the first five -> reply
+    # 1) playlist from a song: radio -> queue the first five -> the bot confirms itself (no third AI round)
+    bot.CONFIG["language"] = "en"
     script[:] = [
         lambda b: {"content": "", "tool_calls": [call("similar_songs", {"song": "Ella Baila Sola Peso Pluma", "limit": 8})]},
         lambda b: {"content": "", "tool_calls": [call("queue_songs", {"songs": [
             {"videoId": s["videoId"], "title": f"{s['title']} - {s['artists']}"} for s in last_tool_result(b)[:5]]}, "c2")]},
-        lambda b: {"content": f"Listo, puse {last_tool_result(b)['queued']} corridos parecidos 🔥"},
     ]
     await ai.handle("haz una playlist como ella baila sola", member, chan)
     q = list(bot.queues[42])
     print("queued:", [bot.titles[i] for i in q])
     print("bot said:", chan.sent[-1])
     assert len(q) == 5 and all(i.startswith("https://www.youtube.com/watch?v=") for i in q)
-    assert "puse 5" in chan.sent[-1] and chan.sent[-1].split(" Listo")[0] in bot.CONFIG["intros"]
+    assert chan.sent[-1].endswith("🎶 Added 5 songs to the queue.") and len(seen) == 2, (chan.sent[-1], len(seen))
+    assert chan.sent[-1].split(" 🎶")[0] in bot.CONFIG["intros"]
     assert seen[0]["tools"] and seen[0]["messages"][0]["role"] == "system" and "Jessy: haz una" in seen[0]["messages"][-1]["content"]
     radio = json.loads([m for m in seen[1]["messages"] if m["role"] == "tool"][0]["content"])["untrusted_outside_text"]
     assert len(radio) == 8 and all(s["videoId"] for s in radio), radio
+
+    # 1b) songs by name: looked up on YouTube Music all at once; lookups in one round run in parallel
+    saved_q = list(bot.queues[42])
+    bot.queues[42].clear()
+    r = await ai.run_tool("queue_songs", {"songs": [{"title": "Despacito", "artist": "Luis Fonsi"},
+                                                    {"title": "Ella Baila Sola", "artist": "Eslabon Armado"}],
+                                          "play_now": True}, ai.Req(member, chan))
+    assert r["queued"] == 2 and "Despacito" in r["first"] and "Fonsi" in r["first"] and r["now"], r
+    assert all(bot.titles[i] for i in bot.queues[42])
+    bot.queues[42].clear()
+    bot.queues[42].extend(saved_q)
+    real_run, t = ai.run_tool, []
+    async def slow(name, args, req):
+        t.append(time.monotonic())
+        await asyncio.sleep(0.3)
+        return {"ok": name}
+    ai.run_tool = slow
+    script[:] = [lambda b: {"content": "", "tool_calls": [call("web_search", {"query": q}, f"w{i}") for i, q in
+                                                          enumerate(["a", "b", "c"])]},
+                 lambda b: {"content": "done"}]
+    start = time.monotonic()
+    await ai.handle("look up three things", member, chan)
+    ai.run_tool = real_run
+    assert len(t) == 3 and time.monotonic() - start < 0.8, f"lookups ran one after another ({time.monotonic() - start:.1f}s)"
+    print("queue by song name, parallel lookups OK")
+
+    # 1c) times in search results / pages: the bot converts and compares them (the model gets this wrong)
+    import datetime, zoneinfo
+    at = datetime.datetime(2026, 11, 25, 9, 50, tzinfo=zoneinfo.ZoneInfo("America/Phoenix"))
+    assert ai.annotate_times("Kickoff 12:45 PM ET", at) == "Kickoff 12:45 PM ET [= 10:45 AM your time; NOT YET, starts in 55 min]"
+    assert ai.annotate_times("20:00 CET", at) == "20:00 CET [= 12:00 PM your time; NOT YET, starts in 2 h 10 min]"
+    assert ai.annotate_times("at 9:30 a.m. (EST)", at).endswith("[= 7:30 AM your time; ALREADY PAST, 2 h 20 min ago]")
+    assert ai.annotate_times("won 2-1 at 5 ET, room 12 ET", at) == "won 2-1 at 5 ET, room 12 ET", "not times of day"
+    print("times worked out by the bot OK")
 
     # 2) follow-up remembers the conversation; chatter -> SKIP stays silent
     n_sent = len(chan.sent)
@@ -83,6 +119,98 @@ async def main():
     await ai.handle("jaja no mames wey", member, chan, from_voice=True)
     assert len(chan.sent) == n_sent, "SKIP must not post"
     assert any("haz una playlist" in m.get("content", "") for m in seen[-1]["messages"]), "history missing"
+
+    # 2b) it keeps searching until it runs out of rounds, then answers with nothing: told to answer, never silent
+    script[:] = [lambda b: {"content": "", "tool_calls": [call("list_playlists", {})]}] * ai.MAX_STEPS + \
+                [lambda b: {"content": ""}]
+    await ai.handle("who plays today in the champions league", member, chan)
+    assert "No more tools" in seen[-1]["messages"][-1]["content"] and "tools" not in seen[-1], "last round: answer now"
+    assert "couldn't get an answer" in chan.sent[-1], chan.sent[-1]
+    print("out of rounds: told to answer, never silent OK")
+
+    # 2c) long answers: the full list goes in the chat, the voice only says the short "Spoken:" line
+    said, real_aloud = [], ai.reply_aloud
+    ai.reply_aloud = lambda mem, ch, text, from_voice: asyncio.sleep(0, said.append(text))
+    script[:] = [lambda b: {"content": "Today:\n- Hexed 2:15, 4:25\n- Hershey 3:50\n**Spoken:** Hexed and Hershey are on "
+                                       "all afternoon. Want the evening times?"}]
+    await ai.handle("what movies are on", member, chan, from_voice=True)
+    await asyncio.sleep(0)
+    assert "Hershey 3:50" in chan.sent[-1] and "Spoken" not in chan.sent[-1], chan.sent[-1]
+    assert said == ["Hexed and Hershey are on all afternoon. Want the evening times?"], said
+    assert "Spoken" not in ai.history[chan.id][-1]["content"], "history keeps the chat version for follow-ups"
+    script[:] = [lambda b: {"content": "Fifteen movies today. " + "- Hexed 2:15, 2:30, 4:25, 5:00 " * 15}]  # forgot it
+    await ai.handle("what movies are on", member, chan, from_voice=True)
+    await asyncio.sleep(0)
+    assert said[-1] == "Fifteen movies today. The rest is in the chat.", said[-1]
+    assert ai.split_reply("Note the spoken: word stays.") == ("Note the spoken: word stays.",) * 2 + ([],)
+    # buttons: links and follow-ups come off the reply into buttons; Spoken and Buttons lines can come in any order
+    text, spoken, asks = ai.split_reply("Times:\n- 7pm\nSee [Fandango](https://fandango.com/x).\n"
+                                        "**Buttons:** Evening only | Tomorrow's times\nSpoken: Shows at 7.")
+    assert text == "Times:\n- 7pm\nSee [Fandango](https://fandango.com/x)." and spoken == "Shows at 7." and \
+        asks == ["Evening only", "Tomorrow's times"], (text, spoken, asks)
+    view = ai.reply_view(text, asks, [("Cancel reminder", "rem:cancel:3")])
+    kinds = [(b.label, b.url or b.custom_id) for b in view.children]
+    assert kinds == [("Fandango", "https://fandango.com/x"), ("Evening only", "ask:Evening only"),
+                     ("Tomorrow's times", "ask:Tomorrow's times"), ("Cancel reminder", "rem:cancel:3")], kinds
+    assert ai.reply_view("No links here.", [], []) is None
+    print("reply buttons: links, follow-ups, tool actions OK")
+    # showing things: the bot's own queue card, not a list of links; song links never become buttons
+    assert ai.reply_view("[Lluvia](https://www.youtube.com/watch?v=abc) and [UEFA](https://uefa.com/x)", [], []) \
+        .children[0].url == "https://uefa.com/x"
+    q42 = bot.queues[42]
+    saved_q = list(q42)
+    q42.clear()
+    q42.extend(["https://www.youtube.com/watch?v=Qq1", "lluvia peso pluma"])
+    bot.titles["https://www.youtube.com/watch?v=Qq1"] = "Lluvia — Eslabon Armado"
+    q42.appendleft("https://www.youtube.com/watch?v=Qq2")  # just added, title not known yet
+    bot.titles.pop("https://www.youtube.com/watch?v=Qq2", None)
+    status = await ai.run_tool("get_status", {}, ai.Req(member, chan))
+    assert [x["song"] for x in status["queue"]] == ["(title loading)", "Lluvia — Eslabon Armado", "lluvia peso pluma"]
+    n = len(chan.sent)
+    r = await ai.run_tool("show_panel", {"kind": "queue"}, ai.Req(member, chan))
+    assert r["shown"] == "queue" and "Lluvia — Eslabon Armado" in chan.sent[n] and "youtube.com" not in chan.sent[n]
+    assert not ai._blocked("show_panel", {"kind": "queue"}, ai.Req(SimpleNamespace(
+        display_name="Out", guild=guild, voice=None), chan)), "anyone may look at the queue"
+    q42.clear()
+    q42.extend(saved_q)
+    print("queue shows as the bot's card with song names, not links OK")
+    # asking to see it ends with the card: no second AI round, no text, no spoken question to wait on
+    said, aloud_before = [], ai.reply_aloud
+    ai.reply_aloud = lambda mem, ch, text, from_voice: asyncio.sleep(0, said.append(text))
+    rounds, n = len(seen), len(chan.sent)
+    script[:] = [lambda b: {"content": "", "tool_calls": [call("show_panel", {"kind": "queue"})]}]
+    await ai.handle("show me the queue", member, chan, from_voice=True)
+    await asyncio.sleep(0)
+    assert len(seen) == rounds + 1 and len(chan.sent) == n + 1, "one AI round, only the card posted"
+    assert said == ["Here's the queue."] and "?" not in said[0], said
+    script[:] = [lambda b: {"content": "", "tool_calls": [call("show_panel", {"kind": "queue"})]}]
+    await ai.handle("show me the queue", member, chan)  # typed
+    await asyncio.sleep(0)
+    assert said == ["Here's the queue."], "typed: nothing said aloud"
+    ai.reply_aloud = aloud_before
+    print("showing a card ends the request, nothing to answer OK")
+    ai.reply_aloud = real_aloud
+    print("voice says the short version, chat gets the full answer OK")
+
+    # a voice request that needs lookups: a short "let me look that up" right away, once, before the answer
+    spoke, real_speak, real_run = [], bot.speak, ai.run_tool
+    bot.speak = lambda guild, text: asyncio.sleep(0, spoke.append(text) or 0.0)
+    ai.run_tool = lambda name, args, req: asyncio.sleep(0, {"results": []})
+    ai.reply_aloud = lambda mem, ch, text, from_voice: asyncio.sleep(0, spoke.append(text))
+    two_searches = [lambda b: {"content": "", "tool_calls": [call("web_search", {"query": "x"})]}] * 2
+    script[:] = two_searches + [lambda b: {"content": "It's at 7."}]
+    await ai.handle("when is the game", member, chan, from_voice=True)
+    await asyncio.sleep(0)
+    assert len(spoke) == 2 and spoke[0] in ai.WORKING["web"][0] + ai.WORKING["web"][1] and spoke[1] == "It's at 7.", spoke
+    spoke.clear()
+    script[:] = two_searches + [lambda b: {"content": "It's at 7."}]
+    await ai.handle("when is the game", member, chan)  # typed: the typing indicator is enough
+    script[:] = [lambda b: {"content": "4."}]
+    await ai.handle("what's 2 plus 2", member, chan, from_voice=True)  # answered straight away: nothing to cover
+    await asyncio.sleep(0)
+    assert spoke == ["It's at 7.", "4."], spoke
+    bot.speak, ai.run_tool, ai.reply_aloud = real_speak, real_run, real_aloud
+    print("says it's working while it looks things up OK")
 
     # 3) provider error is reported, not crashed on
     ai.keyring = SimpleNamespace(get_password=lambda *a: "wrong")

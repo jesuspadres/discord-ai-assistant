@@ -11,3 +11,4 @@ ytmusicapi
 shazamio
 piper-tts
 ddgs  # free web / news / image search for the AI
+tzdata  # time zones on Windows (Macs have them built in)

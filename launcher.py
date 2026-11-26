@@ -11,6 +11,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import keyring
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+if sys.platform == "darwin":  # opened from the Dock, macOS gives only the system PATH: no Homebrew ffmpeg / node
+    os.environ["PATH"] = os.pathsep.join(
+        [d for d in ("/opt/homebrew/bin", "/usr/local/bin") if d not in os.environ.get("PATH", "").split(os.pathsep)]
+        + [os.environ.get("PATH", "")])
 sys.path.insert(0, HERE)
 import settings  # noqa: E402
 
@@ -29,6 +33,7 @@ PAGE_KEY = secrets.token_urlsafe(24)  # the page gets it; other websites can't, 
 bot: dict = {"pid": None, "proc": None, "mode": None, "port": None, "key": None, "started": None}
 last_exit: dict = {"message": None}
 last_poll = [time.monotonic()]
+bye = [0.0]  # when a window last said it's closing
 
 
 def alive(pid) -> bool:
@@ -66,6 +71,16 @@ def bot_call(path, body=None, timeout=2.0):
             return {"error": f"The bot answered HTTP {e.code} to {path}."}
 
 
+def app_open() -> bool:
+    """Another copy of the app is serving its page. (Not a bind test: right after the app closes, macOS keeps the
+    port reserved for a while, and reopening it then just showed a dead window.)"""
+    try:
+        socket.create_connection(("127.0.0.1", PORT), timeout=1).close()
+        return True
+    except OSError:
+        return False
+
+
 def port_free(port) -> bool:
     with socket.socket() as s:
         try:
@@ -87,6 +102,7 @@ def tail(path, lines=60) -> list[str]:
 def check_exit():
     """Notice the bot process ending, and remember why for the page."""
     if bot["pid"] and not alive(bot["pid"]):
+        saved_keys.clear()  # the bot forgets a token Discord rejected: check the keychain again
         code = bot["proc"].poll() if bot["proc"] else None
         if code in EXIT_REASONS:
             last_exit["message"] = EXIT_REASONS[code]
@@ -202,6 +218,37 @@ def ai_test() -> dict:
                      "Try another model."}
 
 
+saved_keys: dict = {}  # name -> its last 4 characters ("" = none saved). Read once: a macOS prompt would stall polls
+KEY_NAMES = ("token", "ai_key", "elevenlabs_key")
+YT_LOGIN = os.path.join(os.path.expanduser("~"), ".cache", "discord-music-bot", "signins", "youtube.bin")  # see main.js
+signing_in = {"proc": None}
+
+
+def key_hint(name: str) -> str:
+    """The end of a saved key, so the app can show which one is saved without ever showing the key."""
+    if name not in saved_keys:
+        saved_keys[name] = (keyring.get_password(KEYRING_SERVICE, name) or "")[-4:]
+    return saved_keys[name]
+
+
+def has_key(name: str) -> bool:
+    return bool(key_hint(name))
+
+
+def save_key(name: str, key: str):
+    keyring.set_password(KEYRING_SERVICE, name, key)  # never written to disk or sent back
+    saved_keys[name] = key[-4:]
+
+
+def wav(pcm48_stereo: bytes) -> bytes:
+    """Discord-ready audio (48 kHz stereo int16) as a .wav the app can play."""
+    import io, wave
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(2), w.setsampwidth(2), w.setframerate(48000), w.writeframes(pcm48_stereo)
+    return buf.getvalue()
+
+
 def status(stage: bool = False) -> dict:
     check_exit()
     state = None
@@ -214,8 +261,11 @@ def status(stage: bool = False) -> dict:
     log = [l for l in tail(os.path.join(settings.LOG_DIR, "bot.log")) if any(k in l for k in keep)
            and " said " not in l][-25:]  # never show what people said in the app, even with transcripts logged
     return {"running": bool(bot["pid"]), "mode": bot["mode"], "started": bot["started"], "state": state,
-            "exit": last_exit["message"], "has_token": bool(keyring.get_password(KEYRING_SERVICE, "token")),
-            "has_ai_key": bool(keyring.get_password(KEYRING_SERVICE, "ai_key")),
+            "exit": last_exit["message"], "has_token": has_key("token"),
+            "has_ai_key": has_key("ai_key"), "has_elevenlabs_key": has_key("elevenlabs_key"),
+            "keys": {k: key_hint(k) for k in KEY_NAMES}, "youtube_signed_in": os.path.exists(YT_LOGIN),
+            "wake_word": settings.load()["wake_word"],
+            "signing_in": bool(signing_in["proc"] and signing_in["proc"].poll() is None),
             "voice_available": os.path.exists(os.path.join(HERE, MODES["voice"][0])), "log": log}
 
 
@@ -280,7 +330,8 @@ class Handler(BaseHTTPRequestHandler):
             with open(os.path.join(HERE, "app.html"), "rb") as f:
                 page = f.read().replace(b"{{PAGE_KEY}}", PAGE_KEY.encode())
                 # settings go into the page itself, so the form is filled the moment the window opens
-                boot = json.dumps({"settings": settings.load(), "defaults": settings.DEFAULTS}).replace("</", r"<\/")  # a phrase can't close the script tag
+                boot = json.dumps({"settings": settings.load(), "defaults": settings.DEFAULTS,
+                                   "piper_voices": settings.PIPER_VOICES}).replace("</", r"<\/")  # a phrase can't close the script tag
                 return self.reply(200, page.replace(b"{{BOOT}}", boot.encode()), "text/html; charset=utf-8")
         if self.path.startswith("/video?"):  # <video> can't send headers, so the key comes as ?k=
             q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
@@ -335,13 +386,82 @@ class Handler(BaseHTTPRequestHandler):
             if len(token) < 50 or " " in token:
                 return self.reply(400, {"error": "That doesn't look like a bot token. Copy it from the Bot page "
                                                  "of the Discord Developer Portal (Reset Token)."})
-            keyring.set_password(KEYRING_SERVICE, "token", token)  # never written to disk or sent back
+            save_key("token", token)
             err = None
         elif self.path == "/api/ai_key":
             key = str(body.get("key", "")).strip()
             if len(key) < 10 or " " in key:
                 return self.reply(400, {"error": "That doesn't look like an API key."})
-            keyring.set_password(KEYRING_SERVICE, "ai_key", key)  # never written to disk or sent back
+            save_key("ai_key", key)
+            err = None
+        elif self.path == "/api/elevenlabs_key":
+            key = str(body.get("key", "")).strip()
+            if len(key) < 10 or " " in key:
+                return self.reply(400, {"error": "That doesn't look like an ElevenLabs API key."})
+            save_key("elevenlabs_key", key)
+            err = None
+        elif self.path == "/api/elevenlabs_test":
+            import elevenlabs
+            try:
+                vs = elevenlabs.voices()
+            except (elevenlabs.ElevenLabsError, OSError) as e:
+                return self.reply(400, {"error": str(e)})
+            chosen = settings.load()["elevenlabs_voice"]
+            name = next((v["name"] for v in vs if v["id"] == chosen), None) if chosen else (vs[0]["name"] if vs else None)
+            if chosen and not name:
+                return self.reply(400, {"error": f"Connected, but the voice ID {chosen} isn't on your account."})
+            return self.reply(200, {"ok": f"Connected: {len(vs)} voices on your account. Speaking as {name}.",
+                                    "voices": vs[:50]})
+        elif self.path == "/api/forget_key":
+            if body.get("name") not in KEY_NAMES:
+                return self.reply(400, {"error": "Unknown key."})
+            try:
+                keyring.delete_password(KEYRING_SERVICE, body["name"])
+            except keyring.errors.PasswordDeleteError:
+                pass  # already gone
+            saved_keys[body["name"]] = ""
+            err = None
+        elif self.path == "/api/voice_preview":  # a free voice saying a line, played in the app
+            import tts
+            vid = body.get("voice")
+            if vid not in settings.PIPER_VOICES:
+                return self.reply(400, {"error": "Unknown voice."})
+            lang = settings.PIPER_VOICES[vid][0]
+            line = "Hi! This is how I'll sound in your server." if lang == "en" else "¡Hola! Así voy a sonar en tu servidor."
+            return self.reply(200, wav(tts.synth(line, vid, settings.load()["tts_speed"], lang, vid)), "audio/wav")
+        elif self.path == "/api/eleven_voices":  # "mine", "es" or "bilingual"; browsing costs no credits
+            import elevenlabs
+            group = body.get("group")
+            try:
+                vs = elevenlabs.voices() if group == "mine" else elevenlabs.library(group) if group in ("es", "bilingual") else None
+            except (elevenlabs.ElevenLabsError, OSError) as e:
+                return self.reply(400, {"error": str(e)})
+            if vs is None:
+                return self.reply(400, {"error": "Unknown voice group."})
+            return self.reply(200, {"voices": vs})
+        elif self.path == "/api/eleven_use":  # a library voice: add it to the account, then it can be picked
+            import elevenlabs
+            owner, vid = str(body.get("owner", "")), str(body.get("id", ""))
+            if not re.fullmatch(r"[A-Za-z0-9]{1,80}", owner) or not re.fullmatch(r"[A-Za-z0-9]{1,40}", vid):
+                return self.reply(400, {"error": "Unknown voice."})
+            try:
+                return self.reply(200, {"id": elevenlabs.add_voice(owner, vid, str(body.get("name", "Voice")))})
+            except (elevenlabs.ElevenLabsError, OSError) as e:
+                return self.reply(400, {"error": str(e)})
+        elif self.path == "/api/signin":  # YouTube: a Chrome / Edge window to sign in, see stage-shell/main.js
+            if not os.path.exists(ELECTRON):
+                return self.reply(400, {"error": "Signing in needs the app window (Electron); run the setup again."})
+            if not (signing_in["proc"] and signing_in["proc"].poll() is None):
+                signing_in["proc"] = subprocess.Popen([ELECTRON, os.path.join(HERE, "stage-shell"), "--signin=youtube"])
+            err = None
+        elif self.path == "/api/signout":
+            try:
+                os.remove(YT_LOGIN)  # the Stream view notices and forgets the login
+            except FileNotFoundError:
+                pass
+            err = None
+        elif self.path == "/api/bye":
+            bye[0] = time.monotonic()
             err = None
         elif self.path == "/api/open_stage":
             open_stage()
@@ -364,6 +484,7 @@ class Handler(BaseHTTPRequestHandler):
 
 ELECTRON = os.path.join(os.path.expanduser("~"), ".cache", "discord-music-bot", "electron", "node_modules", "electron",
                         "dist", "electron.exe" if WINDOWS else "Electron.app/Contents/MacOS/Electron")
+MAC_APP = os.path.expanduser("~/Applications/Discord Assistant.app")  # made by make-mac-app.sh
 # browsers that can open the app as its own window (--app); Chromium-based, for the flags below
 BROWSERS = [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
             r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"] if WINDOWS else \
@@ -381,6 +502,10 @@ def open_stage():
 
 def open_window(path: str = "/", size: str = "1200,840", autoplay: bool = False):
     url = f"http://127.0.0.1:{PORT}{path}"
+    if path == "/" and not WINDOWS and os.path.isdir(MAC_APP):  # the Mac app: its own name and icon in the Dock
+        return subprocess.Popen(["open", MAC_APP])
+    if path == "/" and os.path.exists(ELECTRON):  # the app in its own window (same Electron as the Stream view)
+        return subprocess.Popen([ELECTRON, os.path.join(HERE, "stage-shell"), url])
     for edge in BROWSERS:
         if os.path.exists(edge):
             # autoplay: videos the AI puts up should start with sound, without someone clicking the window first
@@ -394,20 +519,32 @@ def open_window(path: str = "/", size: str = "1200,840", autoplay: bool = False)
 
 
 def idle_exit(server):
-    """Window closed (no polling for a while): quit the app. The bot keeps running; reopening reconnects."""
+    """Quit the app once its windows are closed. The bot keeps running; reopening reconnects."""
     while True:
-        time.sleep(10)
-        if time.monotonic() - last_poll[0] > 45:
+        time.sleep(5)
+        if app_closed(now := time.monotonic()):
+            why = "a window said it was closing" if bye[0] > last_poll[0] else "no window checked in for 30 min"
+            with open(os.path.join(settings.LOG_DIR, "launcher.log"), "a", encoding="utf-8") as f:
+                f.write(f"{time.ctime()} app quit: {why} ({now - last_poll[0]:.0f}s since the last check-in)\n")
             server.shutdown()
             return
 
 
+def app_closed(now: float) -> bool:
+    # a window said goodbye and none polled since (a reload polls again within a second or two). Plain silence only
+    # counts after 30 min: browsers slow or pause background windows, and quitting under one broke every button
+    return (bye[0] > last_poll[0] and now - bye[0] > 10) or now - last_poll[0] > 1800
+
+
 if __name__ == "__main__":
-    if not port_free(PORT):  # app already open: just show another window
-        open_window()
+    serve_only = "--serve-only" in sys.argv  # started by Discord Assistant.app, which shows the window itself
+    if app_open():  # app already open: just show another window
+        if not serve_only:
+            open_window()
         sys.exit()
     reattach()
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     threading.Thread(target=idle_exit, args=(server,), daemon=True).start()
-    open_window()
+    if not serve_only:
+        open_window()
     server.serve_forever()

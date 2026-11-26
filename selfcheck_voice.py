@@ -1,16 +1,21 @@
 """Offline test of the voice pipeline: Windows TTS says the command, we feed it in as Discord packets.
 Run: .venv-voice\\Scripts\\python selfcheck_voice.py"""
-import asyncio, os, subprocess, tempfile, time, wave
+import asyncio, os, subprocess, sys, tempfile, time, wave
 from types import SimpleNamespace
 
 import numpy as np
 
 import bot
 import bot_voice as bv
+bot.CONFIG.update(tts_engine="piper", stt_engine="local")  # self-checks never spend ElevenLabs credits
 
 
-def tts_48k_stereo(text: str) -> bytes:
+def tts_48k_stereo(text: str, rate: int = 175) -> bytes:
     path = os.path.join(tempfile.gettempdir(), "selfcheck_voice.wav")
+    if sys.platform == "darwin":  # the Mac's own voice; mono -> L/R like Discord sends
+        subprocess.run(["say", "-v", "Samantha", "-r", str(rate), "-o", path, "--data-format=LEI16@48000", text], check=True)
+        with wave.open(path) as w:
+            return np.repeat(np.frombuffer(w.readframes(w.getnframes()), np.int16), 2).tobytes()
     ps = (f"Add-Type -AssemblyName System.Speech; $s=New-Object System.Speech.Synthesis.SpeechSynthesizer; "
           f"$s.SetOutputToWaveFile('{path}', (New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo 48000,16,2)); "
           f"$s.Speak('{text.replace(chr(39), chr(39) * 2)}'); $s.Dispose()")
@@ -88,7 +93,7 @@ async def main():
     # 🎤 Talk button: no wake word, locks onto whoever pressed it and opens the command window
     talk, handled = bv.Ears(channel=None), []
 
-    async def window(user):  # stands in for the real listening window, which stays open a few seconds
+    async def window(user, meant=False):  # stands in for the real listening window, which stays open a few seconds
         handled.append(user.id)
         await asyncio.sleep(0.4)
     talk.handle = window
@@ -117,13 +122,31 @@ async def main():
 
     # after the AI asks a question: lock onto that person and take their answer, no wake word
     answer, got = bv.Ears(channel=None), []
-    answer.handle = lambda user: asyncio.sleep(0, got.append(user.id))
+    answer.handle = lambda user, meant=False: asyncio.sleep(0, got.append(user.id))
     bv.ears[6] = answer
     member = SimpleNamespace(id=21, guild=SimpleNamespace(id=6, voice_client=SimpleNamespace(is_recording=lambda: True)))
     await bv.listen_for_answer(member, "text")
     await asyncio.sleep(0.05)
     assert answer.speaker is member and got == [21], (answer.speaker, got)
     print("listens for the answer OK")
+
+    # second listen: what the spotter missed, the big recognizer checks (name first, then maybe a command)
+    second, cmds, windows = bv.Ears(channel="text"), [], []
+    second.vc = SimpleNamespace(guild=SimpleNamespace(get_member=lambda uid: SimpleNamespace(id=uid)))
+    second.open_window = lambda m: windows.append(m.id)
+    real_run, bv.run_voice_command = bv.run_voice_command, lambda text, m, ch, meant=False: asyncio.sleep(0, cmds.append(text))
+    name = bv.CONFIG["wake_word"].split()[-1]
+    say16 = lambda t, r=175: bv.to_16k(tts_48k_stereo(t, r))
+    await second.second_listen(me, say16(f"{bv.CONFIG['wake_word']}, play despacito", 330))  # said fast
+    await second.second_listen(me, say16(bv.CONFIG["wake_word"]))
+    await second.second_listen(me, say16(f"I'm on {name} right now"))
+    await second.second_listen(me, say16("hey did you see the game last night"))
+    bv.run_voice_command = real_run
+    assert len(cmds) == 1 and "play" in cmds[0].lower() and windows == [1], (cmds, windows)  # song name may be misheard
+    assert bv.after_wake(f"on {name} right now.") is None and bv.after_wake(f"A {name}, skip") == "skip"
+    assert bv.after_wake(f"Hey {name}, play X") == "play x" and bv.after_wake(f"{name}.") == ""
+    assert bv.after_wake(f"I'm on {name} right now") is None and bv.after_wake("hey did you see it") is None
+    print("second listen: fast wake word + command, wake word alone, chatter ignored OK")
 
     chime = np.frombuffer(bv.CHIME, np.int16)[::2] / 32767
     assert 0.7 < np.abs(chime).max() < 0.8 and np.abs(chime[:480]).max() > 0.7, "chime: loud, full volume within 10 ms"

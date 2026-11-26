@@ -6,9 +6,8 @@ contextBridge.exposeInMainWorld("host", {
   setVideoBounds: rect => ipcRenderer.invoke("video:bounds", rect),
   showSite: (url, rect) => ipcRenderer.invoke("site:show", { url, rect }),
   videoCmd: cmd => ipcRenderer.invoke("video:cmd", cmd),
+  videoState: () => ipcRenderer.invoke("video:state"),
   onRefit: fn => ipcRenderer.on("video:refit", () => fn()),
   hideVideo: () => ipcRenderer.invoke("video:hide"),
   onVideoEnded: fn => ipcRenderer.on("video:ended", () => fn()),
-  signInToYouTube: () => ipcRenderer.invoke("youtube:signin"),
-  youtubeSignedIn: () => ipcRenderer.invoke("youtube:signedIn"),
 });

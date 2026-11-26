@@ -37,11 +37,11 @@ load_config()
 ACCENT, PAUSED, DONE, ERROR = 0xE91E63, 0xF1B232, 0x2B2D31, 0xED4245  # embed side-bar colors
 
 
-def say(dest: discord.abc.Messageable, text: str, error: bool = False):
-    """Every bot message: a small card that starts with one of the intro phrases (bold)."""
+def say(dest: discord.abc.Messageable, text: str, error: bool = False, view: discord.ui.View | None = None):
+    """Every bot message: a small card that starts with one of the intro phrases (bold), maybe with buttons."""
     intro = random.choice(CONFIG["intros"])
     return dest.send(embed=discord.Embed(description=f"**{intro}** {text}" if intro else text,
-                                         color=ERROR if error else ACCENT))
+                                         color=ERROR if error else ACCENT), **({"view": view} if view else {}))
 
 
 def spotify_queries(kind: str, sid: str) -> list[str]:
@@ -267,7 +267,8 @@ def video_card(shown: dict, done: bool = False) -> discord.Embed:
 class VideoControls(discord.ui.View):
     def __init__(self, video_id: str):
         super().__init__(timeout=None)
-        close = discord.ui.Button(emoji="⏹️", label="Close video", style=discord.ButtonStyle.secondary)
+        close = discord.ui.Button(emoji="⏹️", label="Close video", style=discord.ButtonStyle.secondary,
+                                  custom_id="bot:close_video")
         close.callback = functools.partial(press, "close_video")
         self.add_item(close)
         self.add_item(discord.ui.Button(label="Watch on YouTube", style=discord.ButtonStyle.link,
@@ -414,6 +415,8 @@ def note(guild: discord.Guild, text: str):
 
 
 busy: dict[int, int] = defaultdict(int)  # guild id -> how many things are working in silence (AI, song loading)
+speaking_until: dict[int, float] = {}  # guild id -> when the reply being spoken ends (for the Stream view)
+hearing_hook = None  # set by bot_voice: guild id -> is someone talking to the bot right now (after the wake word)
 
 
 carry: dict[int, bytes] = {}  # guild id -> rest of a spoken reply that a song switch would have cut off
@@ -462,7 +465,18 @@ async def speak(guild: discord.Guild, text: str) -> float:
         return 0.0
     try:
         import tts
-        pcm = await asyncio.to_thread(tts.synth, text, CONFIG["tts_voice"], CONFIG["tts_speed"])
+        pcm = None
+        if CONFIG["tts_engine"] == "elevenlabs" and (said := tts.clean(text)):
+            try:
+                import elevenlabs
+                es = (CONFIG["language"] if CONFIG["language"] != "auto" else tts.language(said)) == "es"
+                voice = (CONFIG["elevenlabs_voice_es"] if es else "") or CONFIG["elevenlabs_voice"]
+                pcm = await asyncio.to_thread(elevenlabs.synth, said, voice)
+            except Exception as e:  # bad key, out of credits, offline: the free voice still speaks
+                log.warning(f"[tts] ElevenLabs failed, using the offline voice: {e}")
+        if pcm is None:
+            pcm = await asyncio.to_thread(tts.synth, text, CONFIG["tts_voice"], CONFIG["tts_speed"],
+                                          None if CONFIG["language"] == "auto" else CONFIG["language"], CONFIG["tts_voice_en"])
     except Exception as e:  # missing voice files, etc.: the text reply was already sent
         log.warning(f"[tts] couldn't speak: {e}")
         return 0.0
@@ -472,11 +486,27 @@ async def speak(guild: discord.Guild, text: str) -> float:
     pcm = np.clip(np.frombuffer(pcm, np.int16) * gain, -32768, 32767).astype(np.int16).tobytes()
     if isinstance(cur, Interruptible) and vc.is_playing():
         cur.inject += pcm  # music (or the thinking sound) pauses for the speech, then continues
+    elif isinstance(cur, Interruptible) and vc.is_paused():  # paused music stays paused, but the reply is heard
+        cur.hold, cur.inject = True, cur.inject + pcm  # held: the song doesn't move on while the reply plays
+        vc.resume()
+        asyncio.create_task(_pause_again(vc, cur))
     elif not vc.is_playing() and not vc.is_paused():
         vc.play(discord.PCMAudio(io.BytesIO(pcm)))
     else:
-        return 0.0  # paused: stay quiet
-    return len(pcm) / (48000 * 4)
+        return 0.0
+    secs = len(pcm) / (48000 * 4)
+    speaking_until[guild.id] = max(speaking_until.get(guild.id, 0), time.monotonic()) + secs
+    return secs
+
+
+async def _pause_again(vc, song: "Interruptible"):
+    """After a reply spoken over paused music: back to paused, right where the song was."""
+    while song.inject and getattr(vc.source, "original", vc.source) is song:
+        await asyncio.sleep(0.1)
+    if getattr(vc.source, "original", vc.source) is song and song.hold:
+        if vc.is_playing():
+            vc.pause()
+        song.hold = False
 intents = discord.Intents.default()
 intents.message_content = True  # needed to read "." messages; must also be enabled in the Developer Portal
 client = commands.Bot(command_prefix=lambda bot, msg: CONFIG["prefix"], intents=intents, help_command=None)
@@ -571,7 +601,8 @@ def card(guild: discord.Guild, info: dict, src: discord.AudioSource, done: bool 
 
 def queue_embed(guild: discord.Guild) -> discord.Embed:
     q, np = list(queues[guild.id]), now_playing.get(guild.id)
-    lines = [f"`{i + 1:>2}`  {titles.get(it, it)[:70]}" for i, it in enumerate(q[:15])]
+    name = lambda it: titles.get(it) or ("*loading the title…*" if it.startswith("http") else it)  # never a raw link
+    lines = [f"`{i + 1:>2}`  {name(it)[:70]}" for i, it in enumerate(q[:15])]
     e = discord.Embed(title="📜  Queue", color=ACCENT,
                       description="\n".join(lines) or f"Empty. Add songs with `{CONFIG['prefix']}play` or ask the AI.")
     if np:
@@ -630,6 +661,46 @@ def stop_music(guild: discord.Guild):
         cancelled.add(guild.id)  # the song being fetched right now mustn't start when it arrives
     if vc := guild.voice_client:
         vc.stop()  # -> after() finds an empty queue, so nothing else starts
+
+
+EMPTY_LEAVE = 30.0  # seconds alone in a voice channel before leaving (a quick drop-out and rejoin doesn't count)
+leaving: dict[int, asyncio.Task] = {}  # guild id -> the countdown to leave
+
+
+def people_in(channel, guild) -> int:
+    """People in a voice channel, from Discord's voice states (no members intent needed). Bots don't count; someone
+    the bot doesn't know yet does."""
+    me = getattr(client.user, "id", None)
+    return sum(uid != me and not getattr(guild.get_member(uid), "bot", False) for uid in channel.voice_states)
+
+
+@client.listen("on_voice_state_update")
+async def leave_when_alone(member, before=None, after=None):
+    """Someone joined, left or moved: if the bot's voice channel now has nobody in it, leave after EMPTY_LEAVE."""
+    guild = member.guild
+    vc = guild.voice_client
+    if not vc or not getattr(vc, "channel", None):
+        return
+    if people_in(vc.channel, guild):
+        if task := leaving.pop(guild.id, None):
+            task.cancel()  # someone's back
+    elif guild.id not in leaving:
+        leaving[guild.id] = asyncio.create_task(_leave_if_still_alone(guild))
+
+
+async def _leave_if_still_alone(guild: discord.Guild):
+    try:
+        await asyncio.sleep(EMPTY_LEAVE)
+        vc = guild.voice_client
+        if vc and getattr(vc, "channel", None) and not people_in(vc.channel, guild):
+            log.info("[player] everyone left the voice channel: leaving")
+            note(guild, f"👋 Left {vc.channel.name}: everyone else had left")
+            stop_music(guild)
+            clear_screen(guild)
+            await vc.disconnect()  # also ends listening and posts meeting notes in progress (bot_voice)
+    finally:
+        if leaving.get(guild.id) is asyncio.current_task():
+            leaving.pop(guild.id)
 
 
 def skip_when_ready(guild: discord.Guild):
@@ -697,14 +768,15 @@ async def press(action: str, interaction: discord.Interaction):
             note(guild, f"{who} closed the video")
         return
     if action == "tts":
-        CONFIG.update(settings.save({"tts_enabled": not CONFIG["tts_enabled"]}))
+        settings.save({"tts_enabled": not CONFIG["tts_enabled"]})
+        load_config()  # through the loader, so empty reply phrases stay safe
         await update_panel(guild)
         return await interaction.followup.send(
             "🗣️ I'll say my AI replies out loud." if CONFIG["tts_enabled"] else "🔈 Voice replies off, text only.",
             ephemeral=True)
     if action == "talk":
         msg = await push_to_talk(interaction) if push_to_talk else \
-            "Push-to-talk needs the bot started as **Music + voice** (in the app)."
+            "Push-to-talk needs the bot started as **Chat + voice** (in the app)."
         return await interaction.followup.send(msg, ephemeral=True)
     if action in ("rewind", "forward"):
         await seek_to(guild, by=-15 if action == "rewind" else 30)
@@ -749,13 +821,14 @@ class Controls(discord.ui.View):
                 if action == "talk" and not push_to_talk and layout is CARD:
                     action = "queue"  # Music mode: the card's 4th button shows the queue instead
                 elif action in ("talk", "listen") and not push_to_talk:
-                    continue  # voice buttons only in Music + voice mode
+                    continue  # voice buttons only in Chat + voice mode
                 emoji, label, style = BUTTONS[action]
                 if action == "listen" and listening:
                     emoji, label = "🔇", "Stop listening"
                 if action == "tts" and not CONFIG["tts_enabled"]:
                     emoji, label = "🔈", "Voice replies: off"
-                b = discord.ui.Button(emoji=emoji, label=label, style=getattr(discord.ButtonStyle, style), row=row)
+                b = discord.ui.Button(emoji=emoji, label=label, style=getattr(discord.ButtonStyle, style), row=row,
+                                      custom_id=f"bot:{action}")  # fixed id: still works after a restart (see Buttons)
                 # plain callback(interaction): the @discord.ui.button signature differs between discord.py and py-cord
                 b.callback = functools.partial(press, action)
                 self.add_item(b)
@@ -767,7 +840,7 @@ def help_embed() -> discord.Embed:
             "rewind [secs]", "volume <0-200>", "skip", "pause", "resume", "stop", "leave", "shuffle", "queue",
             "join", "panel"]
     if push_to_talk:
-        cmds += ["listen", "unlisten"]
+        cmds += ["listen", "unlisten", "notes [stop]"]
     if CONFIG["ai_enabled"]:
         cmds.append("ai <anything>")
     e = discord.Embed(title="❔  Commands", color=ACCENT, description="  ".join(f"`{p}{c}`" for c in cmds))
@@ -777,7 +850,22 @@ def help_embed() -> discord.Embed:
     if CONFIG["ai_enabled"]:
         e.add_field(name="🤖 AI", inline=False, value="@mention me or ask by voice: \"make a playlist like…\", "
                                                        "\"pon música bélica\", \"súbele\", \"guarda esto como gym\"")
+        e.add_field(name="🧠 Assistant", inline=False,
+                    value="\"what did I miss in #general?\", \"what's our refund policy?\" (from the knowledge base), "
+                          "\"remind us Friday 3pm to send invoices\"" + (f", `{p}notes` for meeting notes" if push_to_talk else ""))
     return e
+
+
+class Buttons(discord.ui.View):
+    """Every button, registered at start-up: Discord matches a press by its custom_id, so buttons on cards and panels
+    posted before a restart keep working instead of failing with "didn't respond in time"."""
+
+    def __init__(self):
+        super().__init__(timeout=None)
+        for i, action in enumerate([*BUTTONS, "close_video"]):
+            b = discord.ui.Button(label=action, custom_id=f"bot:{action}", row=i // 5)
+            b.callback = functools.partial(press, action)
+            self.add_item(b)
 
 
 panel_msgs: dict[int, discord.Message] = {}  # guild id -> the current control panel (only one is kept)
@@ -1080,9 +1168,7 @@ async def resume(ctx: commands.Context):
 
 @client.command()
 async def queue(ctx: commands.Context):
-    q = list(queues[ctx.guild.id])
-    text = "\n".join(f"{i + 1}. {s}" for i, s in enumerate(q[:10])) or "Queue is empty."
-    await say(ctx, text + (f"\n...and {len(q) - 10} more" if len(q) > 10 else ""))
+    await ctx.send(embed=queue_embed(ctx.guild))  # the same card as the Queue button: song names, never raw links
 
 
 @client.command()
@@ -1139,9 +1225,15 @@ async def on_command_error(ctx: commands.Context, error: commands.CommandError):
     elif isinstance(error, commands.CommandNotFound):
         # other unknown ".something" (like "...") stays silent; these two exist only in voice mode
         if ctx.invoked_with in ("listen", "unlisten"):
-            await say(ctx, "Voice commands are off. In the app, stop the bot and start it as **Music + voice**.")
+            await say(ctx, "Voice commands are off. In the app, stop the bot and start it as **Chat + voice**.")
     else:
         await say(ctx, f"Error: {error}", error=True)
+
+
+def active(guilds) -> list:
+    """Servers the app and Stream view show: in a voice channel, with songs queued or loading, or something on
+    screen (a video shown while the bot is in no voice channel must still reach the Stream view)."""
+    return [g for g in guilds if g.voice_client or queues[g.id] or g.id in loading or screen.get(g.id)]
 
 
 def guild_state(g: discord.Guild) -> dict:
@@ -1156,6 +1248,8 @@ def guild_state(g: discord.Guild) -> dict:
         "id": str(g.id),  # str: JavaScript can't hold 64-bit ids exactly
         "name": g.name, "channel": vc.channel.name if vc else None,
         "listening": bool(vc and getattr(vc, "is_recording", lambda: False)()),
+        "hearing": bool(hearing_hook and hearing_hook(g.id)), "thinking": busy[g.id] > 0,
+        "speaking": time.monotonic() < speaking_until.get(g.id, 0),
         "loading": g.id in loading, "playing": playing,
         "volume": round(player.volume * 100) if isinstance(player, discord.PCMVolumeTransformer) else CONFIG["volume"],
         "queue": [{"text": t, "title": titles.get(t), "by": requesters.get(t)} for t in list(q)[:100]],
@@ -1169,6 +1263,16 @@ async def app_action(g: discord.Guild, a: dict) -> str | None:
     if act == "volume" and stage_open() and (shown := screen.get(g.id)) and shown.get("pauses"):  # a video is on: it's the video's volume
         shown["volume"] = max(0, min(int(a["value"]), 100))
         screen_cmd(g, volume=shown["volume"])
+        return None
+    if act == "video_progress":  # the Stream view, every second: where the video on screen is (for the app's player)
+        if (shown := screen.get(g.id)) and shown.get("kind") == "video" and shown.get("id") == a.get("id"):
+            shown["progress"] = {"t": float(a["t"]), "d": float(a["d"]), "paused": bool(a.get("paused"))}
+        return None
+    if act in ("video_pause", "video_resume"):
+        if not screen_cmd(g, play=act == "video_resume"):
+            return "No video is on the Stream view."
+        if prog := screen[g.id].get("progress"):
+            prog["paused"] = act == "video_pause"  # shows right away; the Stream view's next report confirms it
         return None
     if act == "seek":
         await seek_to(g, to=parse_time(a["to"]) if a.get("to") is not None else None,
@@ -1235,8 +1339,7 @@ async def start_control_api():
     async def state(request):
         if request.query.get("stage"):
             stage_seen[0] = time.monotonic()
-        gs = [g for g in client.guilds if g.voice_client or queues[g.id] or g.id in loading]
-        return web.json_response({"user": str(client.user), "guilds": [guild_state(g) for g in gs]})
+        return web.json_response({"user": str(client.user), "guilds": [guild_state(g) for g in active(client.guilds)]})
 
     async def action(request):
         a = await request.json()
@@ -1287,6 +1390,9 @@ async def watch_stage():
 async def on_ready():
     if hasattr(client, "tree"):  # discord.py only; py-cord has no command tree
         await client.tree.sync()  # no slash commands left, so this removes the old /music ones
+    if not getattr(client, "_buttons", None):
+        client._buttons = Buttons()
+        client.add_view(client._buttons)
     await start_control_api()
     if not getattr(client, "_stage_watch", None):
         client._stage_watch = asyncio.create_task(watch_stage())

@@ -1,15 +1,42 @@
-# Discord music bot
+# AI assistant for Discord
 
-Plays YouTube links, YouTube playlists, plain searches, and Spotify track/album/playlist links
-(Spotify songs are matched to YouTube, since Spotify audio itself can't be streamed).
+An AI teammate that lives in your Discord server. Ask it by text (@mention or `.ai`) or by voice ("hey bot, …"), and it
+acts through real tools instead of just chatting:
+
+- **Knowledge base answers**: drop your FAQ, policies, prices or onboarding docs in `knowledge/` and it answers
+  questions from them, citing the file. A support desk that never sleeps.
+- **Channel catch-up**: "what did I miss in #general?" gives the decisions, open questions and action items (who does
+  what), only from channels the person asking can read.
+- **Voice meeting notes**: `.notes` in a voice call transcribes everyone on the bot's own computer (no audio leaves it);
+  `.notes stop` posts a summary, decisions, action items and the full transcript.
+- **Reminders**: "remind the team Friday at 3pm to send the invoices". Saved to disk, so they survive restarts.
+- **Research**: web search, news, Wikipedia and web page summaries, shown as cards or on a shared screen.
+- **Voice in and out**: wake word, speech recognition and spoken replies (English and Spanish): free and offline, or
+  ElevenLabs voices and transcription. Long answers are spoken as a short summary; the full answer stays in the chat.
+- **Buttons on answers**: links become buttons, suggested follow-up questions are one click, reminders get a Cancel
+  button and meeting notes a Stop button.
+- **Music and Stream view**: an AI DJ for the voice channel and a big screen to share in calls (details below).
+
+Built to be safe in a real server: only people in the bot's voice channel can control it there, text from the web or
+other people's messages can't trigger destructive actions, the bot only fetches public internet addresses, logs never
+contain what people say, and secrets live in the system keychain. Runs on your own Windows or Mac machine with any
+OpenAI-compatible AI provider. A desktop app starts it and edits every setting, no terminal needed.
 
 Needs: Python 3.10+, ffmpeg and Node.js on PATH.
+
+## Business uses
+| Need | What it does |
+|------|--------------|
+| Customer support / community | Answers from your docs 24/7, cites the source, says so when the docs don't cover it |
+| Remote teams | Meeting notes with action items, "what did I miss", reminders for deadlines |
+| Onboarding | New members ask "how do I…" and get your procedures, not a guess |
+| Communities and creators | Research on demand, shared screen for watch parties, music for hangouts |
 
 ## 1. Create the bot in Discord
 1. https://discord.com/developers/applications -> **New Application**
 2. **Bot** tab -> **Reset Token** -> copy it (keep it secret)
 3. **OAuth2 -> URL Generator**: scopes `bot` + `applications.commands`;
-   permissions `Connect`, `Speak`, `Send Messages`. Open the generated URL and add it to your server.
+   permissions `Connect`, `Speak`, `Send Messages`, `Read Message History` (catch-up), `Attach Files` (transcripts). Open the generated URL and add it to your server.
 
 ## 2. Run it
 ```
@@ -26,26 +53,62 @@ Everything works the same on macOS (Apple Silicon or Intel), in the same code.
 1. Install Homebrew from https://brew.sh if you don't have it.
 2. In Terminal, in this folder: `bash setup-mac.sh` (one time; installs Python 3.12, ffmpeg, Node.js, both bot
    environments, the Stream view window and the voice models, ~650 MB).
-3. Double-click **Music Bot.command** to open the app. The first time, macOS may block it: right-click it > Open > Open.
-   Keep its Terminal window open (minimized is fine) while you use the app.
+3. Open **Discord Assistant** from Launchpad or Spotlight (setup puts it in your Applications folder; drag it to the
+   Dock to keep it there). No Terminal needed. If you move this folder, run `bash make-mac-app.sh` to update it.
+   **Music Bot.command** in this folder still works too (it keeps a Terminal window open).
 
-Differences from Windows: the app opens in Google Chrome, Edge or Brave (one of them must be installed); the token
+Differences from Windows: the token
 and AI key go in the Mac Keychain; **Sign in to YouTube** uses Chrome or Edge; `selfcheck_voice.py` needs Windows
 (it uses Windows text-to-speech), the other self-checks run with `.venv/bin/python` instead of `.venv\Scripts\python`.
 Not tested on a real Mac yet.
 
 ## The app (no terminal needed)
-Double-click **Music Bot** on the desktop (it runs `.venv\Scripts\pythonw.exe launcher.py`). From the window you can:
-start/stop the bot (Music, or Music + voice), see what's playing on a spinning record, pause/skip/shuffle/stop,
-change the volume, reorder/remove/add songs in the queue, edit settings (prefix, reply phrases, starting volume,
-card refresh, wake word, wake sensitivity, command pause) and replace the bot token.
+On a Mac, open **Discord Assistant**; on Windows, double-click **Music Bot** on the desktop (it runs
+`.venv\Scripts\pythonw.exe launcher.py`). The app opens in its own window (the same Electron as the Stream view);
+without Electron it opens as a Chrome / Edge app window instead. From the window you can:
+start/stop the bot (Chat only, or Chat + voice), follow a setup checklist, see what's playing and control it,
+manage the queue, and change settings in sections: **Assistant** (on/off, language, personality, model),
+**Voice** (wake word, listening timing, speech recognition, spoken voice), **General** (prefix, reply phrases, music),
+**Keys & accounts** (bot token, AI key, ElevenLabs key) and **Activity** (the log). Changes show a save bar.
 
 - Settings are saved in `config.json` and most apply immediately while the bot runs.
 - Closing the window doesn't stop the music; reopening the app reconnects to the running bot.
 - Only one bot can run at a time (the app refuses to start a second one, and so does the terminal).
 - If the bot is started from a terminal instead, it works the same but the app can't show or control it.
 
-## AI assistant (optional, off by default)
+## Server assistant
+Turn on the AI (next section) and ask by text or voice. Everything below is a tool the AI calls; the code decides what
+really happens.
+- **Knowledge base**: any `.md` or `.txt` file in `knowledge/` (each heading is one searchable section; edits apply at once).
+  `knowledge/about-the-assistant.md` is an example to replace. Questions about the business ("what are your hours",
+  "how do refunds work") are answered from it with the file named; if nothing matches, it says so.
+- **Catch-up**: "what did I miss in #general", "summarize today in #sales", "what did we decide about the launch" reads
+  up to 300 messages from the last 1-168 hours. It refuses channels the person asking can't read.
+- **Reminders**: "remind me in 20 minutes to call Ana", "remind us Friday 3pm to send invoices", "my reminders",
+  "cancel reminder 3". Posted in the channel they were set in, pinging only the person who set them. Up to 50 pending per
+  server, kept in `reminders.json` (readable only by your account). Only the person who set one or a moderator (Manage
+  Messages) can cancel it.
+- **Meeting notes** (Chat + voice mode): `.notes` (or "hey bot, take notes") starts, `.notes stop` ends,
+  `.notes status` shows progress. The bot says out loud and in text that it's transcribing. Speech is recognized
+  offline; only the text is kept, in memory. On stop (or if the bot leaves the channel) it posts a summary, decisions,
+  action items and open questions, plus the full transcript as a `.txt` file. The summary is written by the AI provider
+  from the transcript text; without the AI only the transcript is posted. Only people in the voice channel can start it.
+
+## ElevenLabs (optional)
+In the app: paste your ElevenLabs API key under **ElevenLabs** → Save key → **Test** (it lists your voices; click one
+to use it, or leave the voice ID empty for your account's first voice), then pick **Voice engine: ElevenLabs** and/or
+**Speech recognition: ElevenLabs** and Save settings. Speaking uses `eleven_flash_v2_5`, listening `scribe_v2`.
+If ElevenLabs fails (no credits, offline, bad key), the free offline voice and recognizer take over automatically.
+The wake word is always heard offline. With ElevenLabs listening, what people say to the bot and meeting audio go to
+ElevenLabs; the meeting-notes message says so.
+
+## Buttons on answers
+Links in an AI answer become buttons under it, and the AI adds up to three follow-up buttons ("Evening showtimes only")
+that ask the question for whoever presses them, with the same permission rules as typing it. Reminders get **Cancel
+reminder** (its author or a moderator) and meeting notes **Stop notes** (people in the voice channel). Buttons keep
+working after the bot restarts.
+
+## Music DJ (AI)
 Talk to the bot: `@PANCAKE 2 put on something for a rainy night`, `.ai make a playlist like Ella Baila Sola`,
 or by voice after the wake word ("hey bot, pon algo para el gym"). It picks real songs and acts through tools:
 search (titles, artists, lyric snippets), similar songs (YouTube Music radio via ytmusicapi), queue, skip/pause/
@@ -88,7 +151,7 @@ Only YouTube Premium removes ads. Without Electron it falls back to an Edge wind
 Sidebar: move the mouse over the window for **Sidebar / Auto / Minimal** (or press S). Auto shows it only when the song
 has lyrics; Minimal is just the video plus a small now-playing strip. The choice is remembered.
 The AI can also put up any YouTube video (sports, lucha libre, clips, not just music), Wikipedia lookups, news
-headlines on any topic, and a summary of a web page from a link (only public internet addresses, never your network).
+headlines on any topic, and answers from a web page you link (it reads the page; nothing is posted) (only public internet addresses, never your network).
 It searches the web for free (the `ddgs` library: Yahoo/Bing/Google results, no key) to answer questions about facts,
 scores and news, shows pictures ("enséñame una foto de…"), and opens any website live ("abre este link": TikTok,
 Twitch, news pages; live sites need the Electron window). While a video is on screen, questions and pictures show in
@@ -103,6 +166,7 @@ mid-video takes the video down and the music continues.
 `.play <song, YouTube link or Spotify link>` · `.add <song or link>` · `.watch <video, link or search>` ·
 `.seek 1:23` · `.ff [secs]` · `.rewind [secs]` · `.volume 80 / +20 / -20` · `.join` · `.skip` · `.pause` · `.resume` ·
 `.queue` · `.shuffle` · `.stop` · `.test` · `.help`
+Assistant: `.ai <anything>` (or @mention) · `.notes` / `.notes stop` / `.notes status` (Chat + voice mode)
 Seek, fast-forward and rewind work on the song, or on the video on the Stream view if one is up; ⏪ ⏩ are under More ▾.
 
 Every reply starts with a random phrase from `INTROS` near the top of bot.py; edit that list to change them.
@@ -128,7 +192,10 @@ python -m venv .venv-voice
 ```
 Models (~500 MB) go in `%USERPROFILE%\.cache\discord-music-bot\models` (not OneDrive):
 `sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8` and `sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01`
-from https://github.com/k2-fsa/sherpa-onnx/releases (asr-models / kws-models).
+from https://github.com/k2-fsa/sherpa-onnx/releases (asr-models / kws-models), plus `silero_vad.onnx` (asr-models, a
+single file): the speech detector that ends a command when you stop talking even with background noise, and sends only
+the speech to the recognizer. Without it, a command ends when Discord stops sending your audio.
+For less noise, also turn on **Noise Suppression (Krisp)** in Discord (User Settings → Voice & Video).
 
 `.listen` turns the ears on, `.unlisten` off. Say "hey bot", hear the chime (music pauses), then
 "play …", "skip", "pause", "resume", "stop", "shuffle" (Spanish works too: "pon …", "siguiente", "para").
@@ -140,12 +207,16 @@ Only the person who said "hey bot" is listened to until the command ends.
 `.venv\Scripts\python selfcheck_card.py` tests the now-playing card and buttons (add `voice` and use .venv-voice for py-cord).
 `.venv\Scripts\python selfcheck_ai.py` tests the AI assistant with a fake model (free) and real YouTube Music lookups.
 `.venv\Scripts\python selfcheck_security.py` tests the safety rules below.
+`.venv\Scripts\python elevenlabs.py` tests the ElevenLabs code against a fake API (no key or credits needed).
+`.venv\Scripts\python selfcheck_assistant.py` tests the knowledge base, catch-up, reminders and permissions offline;
+with `.venv-voice` it also tests meeting notes.
 
 ## Safety rules
 - While the bot is in a voice channel, only people in that channel can control it (commands, buttons, the AI).
   Anyone can still look things up (`.queue`, `.help`, asking the AI who someone is).
-- Text the AI reads from web pages and search results is marked untrusted; after reading it, the AI won't delete
-  playlists or stop / clear / disconnect in that same request.
+- Text the AI reads from web pages, search results and channel messages is marked untrusted; after reading it, the AI
+  won't delete playlists, stop / clear / disconnect, cancel reminders or start meeting notes in that same request.
+- Catch-up only reads channels the person asking can read. Reminders never ping @everyone or roles.
 - The bot and the Stream view only open public internet addresses, checked at connect time, never your PC or network.
 - YouTube sign-in talks to Edge over a private pipe (no network debug port).
 - Logs live in `%USERPROFILE%\.cache\discord-music-bot\logs` (not OneDrive) and leave out what people say or ask.

@@ -53,6 +53,15 @@ async def main():
     assert (await asyncio.to_thread(page_req, f"/video?id=../../x&k={key}"))[0] == 403, "only real YouTube ids"
     assert (await asyncio.to_thread(page_req, "/api/status"))[0] == 403
     assert (await asyncio.to_thread(page_req, "/api/status", key, "evil.example:8795"))[0] == 403
+    # it quits when its window says goodbye, never just because a background window polls slowly
+    now = launcher.time.monotonic
+    launcher.last_poll[0], launcher.bye[0] = now() - 600, 0.0
+    assert not launcher.app_closed(now()), "10 min without a poll (window in the background) isn't closed"
+    assert (await asyncio.to_thread(page_req, "/api/bye", key, f"127.0.0.1:{PAGE_PORT}", {}))[0] == 200
+    assert not launcher.app_closed(now()), "a reload gets a few seconds to poll again"
+    assert launcher.app_closed(now() + 11), "closed: said goodbye and nothing polled since"
+    launcher.last_poll[0] = now()  # reloaded: polled after the goodbye
+    assert not launcher.app_closed(now() + 11) and launcher.app_closed(now() + 1801), "30 min of silence still ends it"
     launcher.stop = lambda: 1 / 0  # simulate a bug inside a button's handler
     code, body = await asyncio.to_thread(page_req, "/api/stop", key, f"127.0.0.1:{PAGE_PORT}", {})
     assert code == 500 and b"ZeroDivisionError" in body, (code, body)
