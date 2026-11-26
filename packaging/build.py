@@ -119,6 +119,9 @@ def main():
     shutil.copy2(imageio_ffmpeg.get_ffmpeg_exe(), ffmpeg := os.path.join(bin_dir, "ffmpeg.exe" if WIN else "ffmpeg"))
     os.chmod(ffmpeg, os.stat(ffmpeg).st_mode | stat.S_IEXEC)
     official_node(bin_dir)
+    if MAC:  # Discord voice needs it (Windows: discord ships it); only needs the system's own libraries
+        run("brew", "install", "opus")
+        shutil.copy2(os.path.realpath("/opt/homebrew/lib/libopus.dylib"), os.path.join(bin_dir, "libopus.dylib"))
 
     music = python_env(os.path.join(home, ".venv"), "requirements.txt")
     voice = python_env(os.path.join(home, ".venv-voice"), "requirements-voice.txt")
@@ -126,6 +129,9 @@ def main():
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}  # nothing new inside the app after this
     run(music, "-c", "import discord, yt_dlp, piper, keyring, numpy, ddgs, launcher, bot", cwd=home, env=env)
     run(voice, "-c", "import discord, sherpa_onnx, piper, shazamio, keyring, numpy", cwd=home, env=env)
+    voice_ok = "import bot, discord, os; assert os.name == 'nt' or discord.opus.is_loaded(), 'no libopus'"
+    for py in (music, voice):  # can it play in a voice channel: Opus loads
+        run(py, "-c", voice_ok, cwd=home, env={**env, "PATH": bin_dir + os.pathsep + os.environ["PATH"]})
     run(os.path.join(bin_dir, "ffmpeg"), "-version", stdout=subprocess.DEVNULL)
     run(os.path.join(bin_dir, "node"), "--version")
 

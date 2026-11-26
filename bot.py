@@ -10,6 +10,13 @@ import yt_dlp
 import settings
 from discord.ext import commands
 
+# Discord voice needs libopus. Windows: discord ships it. Mac: discord's lookup misses Homebrew's folder, and the
+# downloaded app brings its own (bin/, next to ffmpeg)
+for _opus in (os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin", "libopus.dylib"),
+              "/opt/homebrew/lib/libopus.dylib", "/usr/local/lib/libopus.dylib"):
+    if sys.platform == "darwin" and not discord.opus.is_loaded() and os.path.exists(_opus):
+        discord.opus.load_opus(_opus)
+
 # flat extraction = metadata only (fast); the actual download happens in audio_source()
 YDL_FLAT = yt_dlp.YoutubeDL({"quiet": True, "extract_flat": "in_playlist", "noplaylist": True,
                              "js_runtimes": {"node": {}}})  # YouTube needs a JS runtime; yt-dlp only auto-detects deno

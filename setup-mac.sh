@@ -9,7 +9,7 @@ if ! command -v brew >/dev/null; then
   echo "Homebrew is needed first: open https://brew.sh, run the command shown there, then run this again."
   exit 1
 fi
-brew install python@3.12 ffmpeg node
+brew install python@3.12 ffmpeg node opus
 PY="$(brew --prefix python@3.12)/bin/python3.12"
 
 echo "== Music bot (.venv)"
