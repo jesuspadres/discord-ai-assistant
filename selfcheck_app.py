@@ -1,6 +1,6 @@
 """Offline test of the app (launcher.py) talking to the bot's real control channel; no Discord login.
 Run: .venv\\Scripts\\python selfcheck_app.py"""
-import asyncio, json, os, threading, urllib.error, urllib.request
+import asyncio, json, os, shutil, threading, urllib.error, urllib.request
 
 os.environ.update(BOT_CONTROL_PORT="8796", BOT_CONTROL_KEY="selfcheck")
 import bot, launcher  # noqa: E402
@@ -66,6 +66,24 @@ async def main():
     code, body = await asyncio.to_thread(page_req, "/api/stop", key, f"127.0.0.1:{PAGE_PORT}", {})
     assert code == 500 and b"ZeroDivisionError" in body, (code, body)
     srv.shutdown()
+
+    # the downloaded app's own speech models: linked into place, and linked again after the app moves
+    import models, tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        old, dest = models.BUNDLED, os.path.join(tmp, "cache")
+        for where in ("app1", "app2"):  # app2: the app was moved, app1's links are broken now
+            models.BUNDLED = os.path.join(tmp, where)
+            for m in models.ARCHIVES:
+                os.makedirs(os.path.join(models.BUNDLED, os.path.basename(m)))
+            open(os.path.join(models.BUNDLED, models.VAD), "w").close()
+            if where == "app2":
+                shutil.rmtree(os.path.join(tmp, "app1"))
+                assert len(models.missing(dest)) == len(models.ARCHIVES) + 1
+            models.download(progress=lambda t: None, dest=dest)
+            assert not models.missing(dest) and os.path.realpath(os.path.join(dest, models.VAD)).startswith(
+                os.path.realpath(models.BUNDLED))
+        models.BUNDLED = old
+    print("bundled speech models: linked, relinked after a move OK")
     print("app selfcheck OK")
 
 

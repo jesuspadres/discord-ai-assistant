@@ -4,11 +4,13 @@ Needs: uv (with `uv python install 3.12` done), node + npm, git, and imageio-ffm
 
 Inside the app: Electron (renamed "Discord Assistant") whose resources/app/index.js starts stage-shell/main.js from
 resources/assistant: the project files, both bot environments (.venv, .venv-voice: a standalone Python each),
-and bin/ with ffmpeg and node. Settings and knowledge files go to ~/Documents/Discord Assistant; the speech models
-download on first start (models.py)."""
+bin/ with ffmpeg, node and (Mac) libopus, and models/ with the speech models. Settings and knowledge files go to
+~/Documents/Discord Assistant."""
 import glob, io, json, os, platform, plistlib, shutil, stat, subprocess, sys, tarfile, urllib.request, zipfile
 
 import imageio_ffmpeg
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # the project's models.py
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WIN, MAC = sys.platform == "win32", sys.platform == "darwin"
@@ -123,6 +125,8 @@ def main():
         run("brew", "install", "opus")
         shutil.copy2(os.path.realpath("/opt/homebrew/lib/libopus.dylib"), os.path.join(bin_dir, "libopus.dylib"))
 
+    import models  # the speech models go inside: nothing to download on first start
+    models.download(dest=os.path.join(home, "models"))
     music = python_env(os.path.join(home, ".venv"), "requirements.txt")
     voice = python_env(os.path.join(home, ".venv-voice"), "requirements-voice.txt")
     # smoke test: both environments load what the bots need, from inside the app

@@ -34,7 +34,8 @@ Needs: Python 3.10+, ffmpeg and Node.js on PATH.
 
 ## Download the app (Mac and Windows)
 
-Every push to `main` builds a ready-to-run app (Python, ffmpeg and node inside; no setup):
+Every push to `main` builds a ready-to-run app with everything inside (Python, ffmpeg, node, the Opus voice library and
+the speech models; ~1.3 GB, nothing else to install):
 [Releases → latest](../../releases/tag/latest).
 
 - **Mac** (Apple Silicon): `Discord-Assistant-mac-arm64.zip`. Unzip, move **Discord Assistant** to Applications.
@@ -43,7 +44,7 @@ Every push to `main` builds a ready-to-run app (Python, ffmpeg and node inside; 
 - **Windows** (64-bit): `Discord-Assistant-windows-x64.zip`. Unzip (right-click → Extract All), open the folder, run
   **Discord Assistant.exe**. SmartScreen may warn the first time: **More info** → **Run anyway**.
 
-The first start downloads the speech models (~650 MB). Your settings and knowledge files live in
+Your settings and knowledge files live in
 `Documents/Discord Assistant`; keys stay in the Keychain / Credential Manager. Then follow step 1 below.
 
 ## 1. Create the bot in Discord

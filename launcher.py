@@ -539,7 +539,7 @@ def first_start():
         import shutil
         shutil.copytree(os.path.join(HERE, "knowledge"), kb)  # the example knowledge file, yours to replace
     if models.missing():
-        fetching["text"] = "Downloading the voice models…"
+        fetching["text"] = "Setting up the voice models…"
         threading.Thread(target=fetch_models, daemon=True).start()
 
 
