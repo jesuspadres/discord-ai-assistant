@@ -1,6 +1,6 @@
-"""Desktop app for the music bot: start/stop it, edit settings, see and edit what's playing.
+"""Desktop app for Discord AI Assistant: start/stop it, edit settings, see and edit what's playing.
 Run: .venv\\Scripts\\pythonw.exe launcher.py   (the desktop shortcut does this; no console window)
-Mac: double-click "Music Bot.command" (runs .venv/bin/python launcher.py); set it up once with setup-mac.sh.
+Mac: double-click "Discord AI Assistant.command" (runs .venv/bin/python launcher.py); set it up once with setup-mac.sh.
 
 The app is a page served on 127.0.0.1 and shown in an Edge (Windows) or Chrome/Edge (Mac) app window. The bot runs as its own process,
 so closing the window never stops the music; reopening the app reconnects to the running bot."""
@@ -244,6 +244,24 @@ def save_key(name: str, key: str):
     saved_keys[name] = key[-4:]
 
 
+KNOWLEDGE_NAME = re.compile(r"\w[\w .-]{0,79}\.(md|txt)")  # one plain file name: no folders, no ".."
+
+
+def knowledge_dir() -> str:
+    return os.path.join(settings.DATA, "knowledge")  # where the bot's search_knowledge reads (assistant.py)
+
+
+def knowledge_files() -> list[dict]:
+    # shortcut: only the folder's top level is listed; files in subfolders are still searched, edit them by hand
+    d = knowledge_dir()
+    names = sorted(n for n in os.listdir(d) if KNOWLEDGE_NAME.fullmatch(n)) if os.path.isdir(d) else []
+    out = []
+    for n in names:
+        with open(os.path.join(d, n), encoding="utf-8", errors="replace") as f:
+            out.append({"name": n, "text": f.read()})
+    return out
+
+
 def wav(pcm48_stereo: bytes) -> bytes:
     """Discord-ready audio (48 kHz stereo int16) as a .wav the app can play."""
     import io, wave
@@ -359,6 +377,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, status(stage=self.path.endswith("stage=1")))
         if self.path == "/api/settings":
             return self.reply(200, {"settings": settings.load(), "defaults": settings.DEFAULTS, "ranges": settings.RANGES})
+        if self.path == "/api/knowledge":
+            return self.reply(200, {"files": knowledge_files(), "folder": knowledge_dir()})
         self.reply(404, {"error": "not found"})
 
     def do_POST(self):
@@ -464,6 +484,23 @@ class Handler(BaseHTTPRequestHandler):
             except FileNotFoundError:
                 pass
             err = None
+        elif self.path in ("/api/knowledge_save", "/api/knowledge_delete"):
+            name, text = str(body.get("name", "")).strip(), str(body.get("text", ""))
+            if not KNOWLEDGE_NAME.fullmatch(name):
+                return self.reply(400, {"error": "Name the file with letters, numbers, spaces or dashes, ending in .md or .txt."})
+            path = os.path.join(knowledge_dir(), name)
+            if self.path.endswith("delete"):
+                try:
+                    os.remove(path)
+                except FileNotFoundError:
+                    pass
+            elif len(text) > 200_000:
+                return self.reply(400, {"error": "That's too long for one file (200,000 characters max). Split it up."})
+            else:
+                os.makedirs(knowledge_dir(), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text)
+            return self.reply(200, {"files": knowledge_files()})
         elif self.path == "/api/bye":
             bye[0] = time.monotonic()
             err = None
@@ -488,7 +525,7 @@ class Handler(BaseHTTPRequestHandler):
 
 ELECTRON = os.environ.get("ASSISTANT_ELECTRON") or os.path.join(os.path.expanduser("~"), ".cache", "discord-music-bot", "electron", "node_modules", "electron",
                         "dist", "electron.exe" if WINDOWS else "Electron.app/Contents/MacOS/Electron")
-MAC_APP = os.path.expanduser("~/Applications/Discord Assistant.app")  # made by make-mac-app.sh
+MAC_APP = os.path.expanduser("~/Applications/Discord AI Assistant.app")  # made by make-mac-app.sh
 # browsers that can open the app as its own window (--app); Chromium-based, for the flags below
 BROWSERS = [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
             r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"] if WINDOWS else \
@@ -562,7 +599,7 @@ def app_closed(now: float) -> bool:
 
 
 if __name__ == "__main__":
-    serve_only = "--serve-only" in sys.argv  # started by Discord Assistant.app, which shows the window itself
+    serve_only = "--serve-only" in sys.argv  # started by Discord AI Assistant.app, which shows the window itself
     if app_open():  # app already open: just show another window
         if not serve_only:
             open_window()

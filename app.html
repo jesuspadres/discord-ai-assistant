@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Discord Assistant</title>
+<title>Discord AI Assistant</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -260,7 +260,7 @@
   <div class="brand">
     <div class="logo"><svg viewBox="0 0 24 24"><path d="M12 2l2.2 6.3L20.5 10l-6.3 2.2L12 18.5l-2.2-6.3L3.5 10l6.3-1.7zM19 15l.9 2.6 2.6.9-2.6.9L19 22l-.9-2.6-2.6-.9 2.6-.9z"/></svg></div>
     <div style="min-width:0">
-      <h1 id="brand">Discord Assistant</h1>
+      <h1 id="brand">Discord AI Assistant</h1>
       <div class="state"><span class="dot" id="dot"></span><span id="stateText">Off</span></div>
     </div>
   </div>
@@ -268,6 +268,7 @@
   <nav role="tablist" aria-label="Sections">
     <button role="tab" data-tab="home"><svg viewBox="0 0 24 24"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>Home<span class="badge" id="setupBadge" hidden></span></button>
     <button role="tab" data-tab="assistant"><svg viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/></svg>Assistant</button>
+    <button role="tab" data-tab="knowledge"><svg viewBox="0 0 24 24"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2zM4 21V5M8 7h7"/></svg>Knowledge</button>
     <button role="tab" data-tab="voice"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>Voice</button>
     <button role="tab" data-tab="general"><svg viewBox="0 0 24 24"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>General</button>
     <button role="tab" data-tab="accounts"><svg viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M15 8l2 2"/></svg>Keys &amp; accounts<span class="badge" id="keysBadge" hidden></span></button>
@@ -488,6 +489,28 @@
   </div>
   </form>
 
+  <!-- KNOWLEDGE (outside the settings form: files save on their own) -->
+  <section role="tabpanel" data-panel="knowledge" hidden>
+    <header class="page-head"><h2>Knowledge</h2><p>What the assistant knows about your server or business: rules, prices, hours, FAQs.</p></header>
+    <div class="card">
+      <p class="lead">Start each topic with a heading line like <code># Refund policy</code>: the assistant finds the right section by it and names the file when it answers. Saved changes apply right away.</p>
+      <div class="set">
+        <div><b>File</b><span class="hint" id="kbFolder"></span></div>
+        <select class="field" id="kbFile" aria-label="Knowledge file"></select>
+      </div>
+      <div class="set" id="kbNameRow">
+        <div><b>New file name</b><span class="hint">Ends in .md or .txt.</span></div>
+        <input class="field" id="kbName" maxlength="80" placeholder="server-rules.md" aria-label="New file name">
+      </div>
+      <textarea class="field" id="kbText" rows="16" aria-label="File contents" placeholder="# Server rules&#10;No spam in #general. Music requests go in #music."></textarea>
+      <div class="row-btns">
+        <button class="btn go" type="button" id="kbSave">Save</button>
+        <button class="btn danger" type="button" id="kbDelete">Delete file</button>
+      </div>
+      <p class="msg" id="kbMsg"></p>
+    </div>
+  </section>
+
   <!-- KEYS -->
   <section role="tabpanel" data-panel="accounts" hidden>
     <header class="page-head"><h2>Keys &amp; accounts</h2><p>Keys are kept in the Keychain on a Mac (Credential Manager on Windows), never in a file, and never shown again.</p></header>
@@ -544,7 +567,7 @@ async function api(path, body) {
     // all taken, every poll and button waits behind them and the page looks frozen
     r = await fetch(path, { method: body === undefined ? "GET" : "POST", headers: { "X-Key": KEY, "Content-Type": "application/json" },
                             body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(20000) });
-  } catch { return { error: "The app isn't answering. Close this window and reopen Discord Assistant." }; }
+  } catch { return { error: "The app isn't answering. Close this window and reopen Discord AI Assistant." }; }
   const data = await r.json().catch(() => ({ error: "No answer from the app." }));
   if (!r.ok && !data.error) data.error = `Request failed (${r.status}).`;
   return data;
@@ -561,12 +584,47 @@ function showTab(name, focusId) {
   document.querySelectorAll("[data-tab]").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === name));
   document.querySelectorAll("[data-panel]").forEach(p => p.hidden = p.dataset.panel !== name);
   document.body.dataset.tab = name;
+  if (name === "knowledge") kbLoad();  // fresh from disk: the files may have been edited by hand
   try { localStorage.setItem("tab", name); } catch {}
   scrollTo(0, 0);
   if (focusId) $(focusId).focus();
 }
 document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => showTab(b.dataset.tab));
 document.querySelectorAll("[data-goto]").forEach(b => b.onclick = e => { e.preventDefault(); showTab(b.dataset.goto, b.dataset.focus); });
+/* knowledge base: files in the knowledge folder, edited here */
+let kbFiles = [], kbDirty = false;
+function kbShow(name) {
+  const NEW = "";
+  $("kbFile").replaceChildren(...kbFiles.map(k => el("option", { value: k.name, textContent: k.name })),
+                              el("option", { value: NEW, textContent: "+ New file" }));
+  $("kbFile").value = kbFiles.some(k => k.name === name) ? name : (kbFiles[0] ? kbFiles[0].name : NEW);
+  const cur = kbFiles.find(k => k.name === $("kbFile").value);
+  $("kbText").value = cur ? cur.text : "";
+  $("kbNameRow").hidden = !!cur; $("kbDelete").hidden = !cur; $("kbName").value = ""; kbDirty = false;
+}
+async function kbLoad() {
+  if (kbDirty) return;  // back on the tab with unsaved typing: keep it
+  const r = await api("/api/knowledge");
+  if (r.error) return say("kbMsg", r.error, false);
+  kbFiles = r.files; $("kbFolder").textContent = r.folder; kbShow($("kbFile").value);
+}
+$("kbText").oninput = () => kbDirty = true;
+$("kbFile").onchange = () => { kbShow($("kbFile").value); say("kbMsg", ""); };
+$("kbSave").onclick = async () => {
+  let name = $("kbFile").value || $("kbName").value.trim();
+  if (!name) return say("kbMsg", "Give the new file a name first.", false);
+  if (!/\.(md|txt)$/i.test(name)) name += ".md";
+  const r = await api("/api/knowledge_save", { name, text: $("kbText").value });
+  if (r.error) return say("kbMsg", r.error, false);
+  kbFiles = r.files; kbShow(name); say("kbMsg", `Saved ${name}. The assistant uses it from now on.`, true);
+};
+$("kbDelete").onclick = async () => {
+  const name = $("kbFile").value;
+  if (!name || !confirm(`Delete ${name}? The assistant will stop using it.`)) return;
+  const r = await api("/api/knowledge_delete", { name });
+  if (r.error) return say("kbMsg", r.error, false);
+  kbFiles = r.files; kbShow(""); say("kbMsg", `Deleted ${name}.`, true);
+};
 let savedTab = null;
 try { savedTab = localStorage.getItem("tab"); } catch {}
 showTab(savedTab || "home");
@@ -644,7 +702,7 @@ let elKeySeen;  // the ElevenLabs voice list depends on a key being saved
 function render(s) {
   last = s;
   const st = s.state, running = s.running, connected = running && st;
-  const name = st ? st.user.split("#")[0] : "Discord Assistant";
+  const name = st ? st.user.split("#")[0] : "Discord AI Assistant";
   $("dot").className = "dot" + (connected ? " on" : running ? " wait" : "");
   $("stateText").textContent = !running ? "Off" : !st ? "Connecting to Discord…" : `Online${s.mode === "voice" ? " · listening" : ""}`;
   $("brand").textContent = name;
@@ -748,7 +806,7 @@ async function poll() {
   render(s);
 }
 if (STANDALONE) {  // nothing to talk to: say how to open it properly instead of showing a dead page
-  $("banner").textContent = "This is the app's page file on its own, so nothing here works. Open Discord Assistant instead.";
+  $("banner").textContent = "This is the app's page file on its own, so nothing here works. Open Discord AI Assistant instead.";
   $("banner").hidden = false;
   $("stateText").textContent = "Not connected";
 } else {

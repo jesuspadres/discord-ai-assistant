@@ -1,5 +1,5 @@
 #!/bin/bash
-# One-time setup of the music bot on a Mac (Apple Silicon or Intel). Run from this folder:  bash setup-mac.sh
+# One-time setup of Discord AI Assistant on a Mac (Apple Silicon or Intel). Run from this folder:  bash setup-mac.sh
 # Installs Python 3.12, ffmpeg and Node.js (Homebrew), both bot environments, the Stream view window (Electron)
 # and the voice models (~650 MB, into ~/.cache/discord-music-bot). Safe to run again: it skips what's already there.
 set -euo pipefail
@@ -12,7 +12,7 @@ fi
 brew install python@3.12 ffmpeg node opus
 PY="$(brew --prefix python@3.12)/bin/python3.12"
 
-echo "== Music bot (.venv)"
+echo "== Bot (.venv)"
 [ -d .venv ] || "$PY" -m venv .venv
 .venv/bin/pip install -q --upgrade pip
 .venv/bin/pip install -q -r requirements.txt
@@ -35,8 +35,8 @@ echo "== Stream view window (Electron)"
 echo "== Voice models (speech recognition, wake word, Piper voices)"
 .venv/bin/python models.py
 
-chmod +x "Music Bot.command"
+chmod +x "Discord AI Assistant.command"
 bash make-mac-app.sh
 echo
-echo "Done. Open \"Discord Assistant\" from Launchpad or Spotlight (it's in your Applications folder)."
-echo "Drag it to the Dock to keep it there. \"Music Bot.command\" in this folder still works too."
+echo "Done. Open \"Discord AI Assistant\" from Launchpad or Spotlight (it's in your Applications folder)."
+echo "Drag it to the Dock to keep it there. \"Discord AI Assistant.command\" in this folder still works too."

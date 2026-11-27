@@ -5,7 +5,7 @@
 const { app, BrowserWindow, WebContentsView, ipcMain, safeStorage, session, shell } = require("electron");
 const fs = require("fs"), path = require("path");
 
-// Discord Assistant.app (make-mac-app.sh, or the downloaded app: packaging/build.py) runs this with ASSISTANT_HOME set
+// Discord AI Assistant.app (make-mac-app.sh, or the downloaded app: packaging/build.py) runs this with ASSISTANT_HOME set
 // and no address: it is the app
 const HOME = process.env.ASSISTANT_HOME;
 const url = process.argv.find(a => /^http:\/\/127\.0\.0\.1:\d+\//.test(a)) ||
@@ -16,7 +16,7 @@ const isApp = new URL(url).pathname === "/";  // the control app rather than the
 const signinSite = (process.argv.find(a => a.startsWith("--signin=")) || "").slice(9);
 if (signinSite) app.setPath("userData", app.getPath("userData") + "-signin");  // never shares the Stream view's profile
 else if (isApp) {  // its own profile, so it can run beside the Stream view without the two fighting over one
-  app.setName("Discord Assistant");
+  app.setName("Discord AI Assistant");  // the name only: userData stays where it was
   app.setPath("userData", app.getPath("userData") + "-app");
 }
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");  // AI-picked videos start with sound
@@ -295,7 +295,7 @@ app.whenReady().then(() => {
 });
 app.on("window-all-closed", () => app.quit());
 
-// opened as Discord Assistant.app: start the app's Python side if it isn't running (it serves the page and runs the
+// opened as Discord AI Assistant.app: start the app's Python side if it isn't running (it serves the page and runs the
 // bot), wait for it, then show the window. Clicking the Dock icon later just shows the window again.
 const answers = () => new Promise(ok => require("http").get(url, r => { r.resume(); ok(true); }).on("error", () => ok(false)));
 async function startApp() {
@@ -316,7 +316,7 @@ app.on("activate", () => { if (isApp && !BrowserWindow.getAllWindows().length) o
 // the control app: just the app's page, in a real window (no browser tab, never slowed down in the background)
 function openApp() {
   const w = new BrowserWindow({
-    width: 1200, height: 840, minWidth: 420, minHeight: 500, title: "Discord Assistant", backgroundColor: "#1C1442",
+    width: 1200, height: 840, minWidth: 420, minHeight: 500, title: "Discord AI Assistant", backgroundColor: "#1C1442",
     autoHideMenuBar: true, webPreferences: { contextIsolation: true, sandbox: true, backgroundThrottling: false },
   });
   // only ever the app's own page; links (a song, a source) open in the normal browser

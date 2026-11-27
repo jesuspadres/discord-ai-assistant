@@ -2,7 +2,7 @@
 import json, os, re
 
 # your settings, playlists, reminders and knowledge files: next to the code, or (the downloaded app, whose own folder
-# is read-only) ~/Documents/Discord Assistant, which the app passes in ASSISTANT_DATA
+# is read-only) ~/Documents/Discord AI Assistant, which the app passes in ASSISTANT_DATA
 DATA = os.environ.get("ASSISTANT_DATA") or os.path.dirname(os.path.abspath(__file__))
 os.makedirs(DATA, exist_ok=True)
 PATH = os.path.join(DATA, "config.json")

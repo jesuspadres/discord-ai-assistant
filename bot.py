@@ -884,7 +884,7 @@ def panel_embed(guild: discord.Guild) -> discord.Embed:
     if voice_hint:
         lines.append(voice_hint(guild))
     lines.append(f"📜 {len(q)} song{'s' * (len(q) != 1)} queued" if q else "📜 Queue is empty, tap ➕ Add song")
-    e = discord.Embed(title=f"🎛️  {client.user.display_name if client.user else 'Music bot'}",
+    e = discord.Embed(title=f"🎛️  {client.user.display_name if client.user else 'AI Assistant'}",
                       description="\n".join(lines), color=ACCENT)
     return e.set_footer(text="More ▾ shows every control")
 

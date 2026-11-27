@@ -1,11 +1,11 @@
-"""Builds the downloadable app for the OS it runs on: dist/Discord-Assistant-mac-arm64.zip or
-dist/Discord-Assistant-windows-x64.zip. Run by .github/workflows/build.yml on every push to main.
+"""Builds the downloadable app for the OS it runs on: dist/Discord-AI-Assistant-mac-arm64.zip or
+dist/Discord-AI-Assistant-windows-x64.zip. Run by .github/workflows/build.yml on every push to main.
 Needs: uv (with `uv python install 3.12` done), node + npm, git, and imageio-ffmpeg in the Python running this.
 
-Inside the app: Electron (renamed "Discord Assistant") whose resources/app/index.js starts stage-shell/main.js from
+Inside the app: Electron (renamed "Discord AI Assistant") whose resources/app/index.js starts stage-shell/main.js from
 resources/assistant: the project files, both bot environments (.venv, .venv-voice: a standalone Python each),
 bin/ with ffmpeg, node and (Mac) libopus, and models/ with the speech models. Settings and knowledge files go to
-~/Documents/Discord Assistant."""
+~/Documents/Discord AI Assistant."""
 import glob, io, json, os, platform, plistlib, shutil, stat, subprocess, sys, tarfile, urllib.request, zipfile
 
 import imageio_ffmpeg
@@ -15,12 +15,16 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WIN, MAC = sys.platform == "win32", sys.platform == "darwin"
 ELECTRON_VERSION = "44.11.3"  # same as setup-mac.sh
-NAME = "Discord Assistant"
+NAME = "Discord AI Assistant"
 BUILD, DIST = os.path.join(ROOT, "build"), os.path.join(ROOT, "dist")
-INDEX_JS = """const path = require("path"), os = require("os");
+INDEX_JS = """const path = require("path"), os = require("os"), fs = require("fs"), { app } = require("electron");
 const home = path.join(__dirname, "..", "assistant");
+// the app was called "Discord Assistant": keep its browser profile (YouTube session) and move its data folder over
+app.setPath("userData", path.join(app.getPath("appData"), "Discord Assistant"));
+const data = path.join(os.homedir(), "Documents", "Discord AI Assistant"), old = path.join(os.homedir(), "Documents", "Discord Assistant");
+try { if (fs.existsSync(old) && !fs.existsSync(data)) fs.renameSync(old, data); } catch {}  // else: a fresh folder
 Object.assign(process.env, { ASSISTANT_HOME: home, ASSISTANT_ELECTRON: process.execPath, PYTHONDONTWRITEBYTECODE: "1",
-  ASSISTANT_DATA: path.join(os.homedir(), "Documents", "Discord Assistant") });  // the app's own folder is read-only
+  ASSISTANT_DATA: data });  // the app's own folder is read-only
 require(path.join(home, "stage-shell", "main.js"));
 """
 
@@ -141,12 +145,12 @@ def main():
 
     if MAC:
         run("codesign", "--force", "--deep", "--sign", "-", app)  # renamed bundle: sign again (ad hoc)
-        out = os.path.join(DIST, "Discord-Assistant-mac-arm64.zip")
+        out = os.path.join(DIST, "Discord-AI-Assistant-mac-arm64.zip")
         run("ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", app, out)  # keeps the bundle's symlinks
     else:
         longest = max((os.path.join(dp, f) for dp, _, fs in os.walk(app) for f in fs), key=len)
         print(f"longest path inside: {len(os.path.relpath(longest, BUILD))} chars", flush=True)
-        out = shutil.make_archive(os.path.join(DIST, "Discord-Assistant-windows-x64"), "zip", BUILD, NAME)
+        out = shutil.make_archive(os.path.join(DIST, "Discord-AI-Assistant-windows-x64"), "zip", BUILD, NAME)
     print("built", out, f"{os.path.getsize(out) / 1e6:.0f} MB")
 
 

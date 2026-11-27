@@ -62,6 +62,21 @@ async def main():
     assert launcher.app_closed(now() + 11), "closed: said goodbye and nothing polled since"
     launcher.last_poll[0] = now()  # reloaded: polled after the goodbye
     assert not launcher.app_closed(now() + 11) and launcher.app_closed(now() + 1801), "30 min of silence still ends it"
+    # knowledge base: save, list, delete; only plain file names, never a path out of the folder
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        os.environ["ASSISTANT_DATA"] = tmp  # launcher reloads settings each request, so DATA follows this
+        kb = lambda path, body=None: asyncio.to_thread(page_req, path, key, f"127.0.0.1:{PAGE_PORT}", body)
+        code, body = await kb("/api/knowledge_save", {"name": "rules.md", "text": "# Hours\nAbierto 9-5 ñ"})
+        assert code == 200 and json.loads(body)["files"] == [{"name": "rules.md", "text": "# Hours\nAbierto 9-5 ñ"}], body
+        assert open(os.path.join(tmp, "knowledge", "rules.md"), encoding="utf-8").read().endswith("ñ")
+        for bad in ("../evil.md", "sub/x.md", "x.py", ".md", "..\\x.md"):
+            assert (await kb("/api/knowledge_save", {"name": bad, "text": "x"}))[0] == 400, bad
+        assert os.listdir(tmp) == ["knowledge"], "nothing written outside the folder"
+        assert json.loads((await kb("/api/knowledge"))[1])["files"][0]["name"] == "rules.md"
+        assert json.loads((await kb("/api/knowledge_delete", {"name": "rules.md"}))[1])["files"] == []
+        del os.environ["ASSISTANT_DATA"]
+    print("knowledge base editing: save, list, delete, bad names refused OK")
     launcher.stop = lambda: 1 / 0  # simulate a bug inside a button's handler
     code, body = await asyncio.to_thread(page_req, "/api/stop", key, f"127.0.0.1:{PAGE_PORT}", {})
     assert code == 500 and b"ZeroDivisionError" in body, (code, body)

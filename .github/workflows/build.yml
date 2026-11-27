@@ -44,5 +44,5 @@ jobs:
         run: |
           gh release delete latest -R "$R" --cleanup-tag -y || true
           gh release create latest dist/*.zip -R "$R" --target "$GITHUB_SHA" --prerelease \
-            --title "Discord Assistant (latest build)" \
-            --notes "Built from ${GITHUB_SHA::7}. Download the zip for your computer, unzip, open Discord Assistant. See the README for the first-open steps."
+            --title "Discord AI Assistant (latest build)" \
+            --notes "Built from ${GITHUB_SHA::7}. Download the zip for your computer, unzip, open Discord AI Assistant. See the README for the first-open steps."

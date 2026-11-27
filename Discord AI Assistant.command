@@ -1,5 +1,5 @@
 #!/bin/bash
-# Mac: double-click to open the music bot app (set it up once first with: bash setup-mac.sh).
+# Mac: double-click to open Discord AI Assistant (set it up once first with: bash setup-mac.sh).
 # The app opens in Chrome / Edge / Brave as its own window; this Terminal window can be minimized but stay open.
 cd "$(dirname "$0")"
 if [ ! -x .venv/bin/python ]; then
