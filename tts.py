@@ -22,10 +22,26 @@ def language(text: str) -> str:
     return "en" if sum(w in EN_WORDS for w in words) > sum(w in ES_WORDS for w in words) else "es"
 
 
+def espeak_data() -> str:
+    """Piper's pronunciation data, copied to a short path once: espeak-ng can't open it from a long one (the app run
+    from Downloads, which macOS moves to a long random folder; deep Windows folders) and the bot crashed on speaking."""
+    import importlib.metadata, shutil
+    from piper.phonemize_espeak import ESPEAK_DATA_DIR
+    short = os.path.join(os.path.dirname(MODELS), "espeak-ng-data-" + importlib.metadata.version("piper-tts"))
+    if not os.path.isfile(os.path.join(short, "phontab")):
+        shutil.rmtree(part := short + f".part{os.getpid()}", ignore_errors=True)
+        shutil.copytree(ESPEAK_DATA_DIR, part)
+        try:
+            os.replace(part, short)
+        except OSError:  # the other bot process got there first
+            shutil.rmtree(part, ignore_errors=True)
+    return short
+
+
 @functools.cache
 def voice(name: str):
     from piper import PiperVoice  # imported lazily: only needed once the bot first speaks
-    return PiperVoice.load(os.path.join(MODELS, VOICES[name]))
+    return PiperVoice.load(os.path.join(MODELS, VOICES[name]), espeak_data_dir=espeak_data())
 
 
 def clean(text: str) -> str:
