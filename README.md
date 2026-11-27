@@ -91,3 +91,7 @@ catch-up, reminders), `selfcheck_security.py` (safety rules), `selfcheck_card.py
 `selfcheck_voice.py` (voice; Windows only).
 
 If YouTube playback breaks, update yt-dlp first: `pip install -U "yt-dlp[default]"`.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
