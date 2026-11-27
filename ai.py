@@ -503,7 +503,9 @@ general facts).
 - "Remind me / us …": set_reminder (work out the exact local date and time from now). "My reminders", "cancel …": \
 list_reminders, cancel_reminder.
 - "Take notes / start the meeting / minutes" = meeting_notes start; "stop notes / end the meeting" = stop.
-If the message clearly isn't meant for you (random chatter picked up by the microphone), reply exactly: SKIP"""
+Voice messages only reach you after someone said your wake word or pressed Talk, so they're meant for you: answer \
+questions and requests in any language, jokes, banter and teasing included (a short playful answer is fine). Reply \
+exactly SKIP only when it's plainly people talking to each other and asks nothing of you."""
 
 
 _pool: tuple = (None, None)
