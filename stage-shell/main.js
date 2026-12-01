@@ -172,25 +172,54 @@ async function copyLogin(cookies) {  // into the Stream view's YouTube session
   }
 }
 
-async function signIn() {
-  if (!EDGE) return;
-  const edge = require("child_process").spawn(EDGE, [
-    `--user-data-dir=${SIGNIN_PROFILE}`, "--remote-debugging-pipe", "--no-first-run", "--new-window",
-    "https://accounts.google.com/ServiceLogin?service=youtube&continue=" + encodeURIComponent("https://www.youtube.com/")],
-    { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
+// Google also refuses a browser under DevTools control, so the sign-in window is a plain one. Once the login is on
+// disk, that window is closed and the same profile is opened again, hidden and with DevTools, only to read the cookies.
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const browser = (args, stdio) => require("child_process").spawn(EDGE,
+  [`--user-data-dir=${SIGNIN_PROFILE}`, "--no-first-run", ...args], { stdio });
+const exited = p => p.exitCode !== null ? Promise.resolve() : Promise.race([new Promise(r => p.once("exit", r)), sleep(5000)]);
+const signedIn = cookies => cookies.some(c => c.name === "SAPISID" && /youtube\.com$/.test(c.domain));
+
+function loginOnDisk() {  // shortcut: a byte search of the cookie database (names and sites aren't encrypted)
+  return ["Default/Network/Cookies", "Default/Cookies"].some(f => {
+    try {
+      const db = fs.readFileSync(path.join(SIGNIN_PROFILE, f));
+      return db.includes("SAPISID") && db.includes(".youtube.com");
+    } catch { return false; }
+  });
+}
+
+async function readCookies() {
+  const edge = browser(["--headless=new", "--remote-debugging-pipe", "about:blank"], ["ignore", "ignore", "ignore", "pipe", "pipe"]);
   const cdp = devtools(edge);
   try {
-    for (let i = 0; i < 300 && edge.exitCode === null; i++) {  // up to 10 minutes to sign in; stops if Edge is closed
-      await new Promise(r => setTimeout(r, 2000));
-      const { cookies } = await cdp("Storage.getCookies").catch(() => ({ cookies: [] }));
-      if (cookies.some(c => c.name === "SAPISID" && /youtube\.com$/.test(c.domain))) {
-        saveLogin(cookies);
-        await cdp("Browser.close").catch(() => {});
-        break;
-      }
+    for (let i = 0; i < 20 && edge.exitCode === null; i++) {
+      const r = await cdp("Storage.getCookies").catch(() => null);
+      if (r) return r.cookies;
+      await sleep(500);
     }
+    return [];
   } finally {
+    await cdp("Browser.close").catch(() => {});
     if (edge.exitCode === null) edge.kill();
+    await exited(edge);
+  }
+}
+
+async function signIn() {
+  if (!EDGE) return;
+  const url = "https://accounts.google.com/ServiceLogin?service=youtube&continue=" + encodeURIComponent("https://www.youtube.com/");
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (loginOnDisk()) {  // signed in (now, or in an earlier try): copy it over
+      const cookies = await readCookies();
+      if (signedIn(cookies)) return saveLogin(cookies);
+    }
+    const win = browser(["--new-window", url], "ignore");
+    // up to 10 minutes; Chrome writes new cookies to disk within about 30 s of signing in
+    for (let i = 0; i < 300 && win.exitCode === null && !loginOnDisk(); i++) await sleep(2000);
+    if (win.exitCode === null) win.kill();
+    await exited(win);  // the profile is locked until it has quit
+    if (!loginOnDisk()) return;  // closed without signing in, or out of time
   }
 }
 

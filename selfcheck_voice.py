@@ -147,6 +147,11 @@ async def main():
     assert bv.after_wake(f"Hey {name}, play X") == "play x" and bv.after_wake(f"{name}.") == ""
     assert bv.after_wake(f"I'm on {name} right now") is None and bv.after_wake("hey did you see it") is None
     print("second listen: fast wake word + command, wake word alone, chatter ignored OK")
+    for t in ("skip", f"{name}, skip", f"hey {name} stop the music", "para", "next song", "pausa"):
+        assert bv.quick_command(t), t
+    for t in ("sí, guárdala para el gym", "save it for next time", "save the queue as gym", "ponle algo tranquilo para trabajar"):
+        assert not bv.quick_command(t), t  # ordinary words in a request: the AI gets the whole sentence
+    print("quick commands only when said on their own OK")
 
     chime = np.frombuffer(bv.CHIME, np.int16)[::2] / 32767
     assert 0.7 < np.abs(chime).max() < 0.8 and np.abs(chime[:480]).max() > 0.7, "chime: loud, full volume within 10 ms"

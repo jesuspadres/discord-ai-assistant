@@ -38,6 +38,8 @@ Credential Manager (Windows), never in a file.
 1. **Keys & accounts**: paste the bot token and your AI API key (the default service is cheaperinference.com).
 2. **Assistant**: turn on "Let people talk to the assistant" and pick a language.
 3. **Home**: press **Start**. Pick **Chat + voice** if you want it to listen in voice channels.
+4. **In Discord**: join a voice channel and type **`.join`**. The bot comes into your call and posts its controls.
+   In Chat + voice, type `.listen` (or press 👂) so it hears its wake word.
 
 That's it. The **Get started** checklist on Home shows anything still missing.
 
@@ -45,6 +47,7 @@ That's it. The **Get started** checklist on Home shows anything still missing.
 
 | Do this | Say or type |
 |---|---|
+| Bring the bot into your voice channel | `.join` (then `.listen` to talk to it) |
 | Play music | `.play <song or link>`, "pon …", "play …" |
 | Control music | `.skip` `.pause` `.resume` `.stop` `.queue` `.shuffle` `.volume 80`, or just ask |
 | Ask anything | `@bot …` or `.ai …`, or "hey discord, …" in voice |

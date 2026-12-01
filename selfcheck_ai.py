@@ -130,7 +130,7 @@ async def main():
 
     # 2c) long answers: the full list goes in the chat, the voice only says the short "Spoken:" line
     said, real_aloud = [], ai.reply_aloud
-    ai.reply_aloud = lambda mem, ch, text, from_voice: asyncio.sleep(0, said.append(text))
+    ai.reply_aloud = lambda mem, ch, text, from_voice, lang=None: asyncio.sleep(0, said.append(text))
     script[:] = [lambda b: {"content": "Today:\n- Hexed 2:15, 4:25\n- Hershey 3:50\n**Spoken:** Hexed and Hershey are on "
                                        "all afternoon. Want the evening times?"}]
     await ai.handle("what movies are on", member, chan, from_voice=True)
@@ -176,7 +176,7 @@ async def main():
     print("queue shows as the bot's card with song names, not links OK")
     # asking to see it ends with the card: no second AI round, no text, no spoken question to wait on
     said, aloud_before = [], ai.reply_aloud
-    ai.reply_aloud = lambda mem, ch, text, from_voice: asyncio.sleep(0, said.append(text))
+    ai.reply_aloud = lambda mem, ch, text, from_voice, lang=None: asyncio.sleep(0, said.append(text))
     rounds, n = len(seen), len(chan.sent)
     script[:] = [lambda b: {"content": "", "tool_calls": [call("show_panel", {"kind": "queue"})]}]
     await ai.handle("show me the queue", member, chan, from_voice=True)
@@ -194,14 +194,16 @@ async def main():
 
     # a voice request that needs lookups: a short "let me look that up" right away, once, before the answer
     spoke, real_speak, real_run = [], bot.speak, ai.run_tool
-    bot.speak = lambda guild, text: asyncio.sleep(0, spoke.append(text) or 0.0)
+    langs = []  # one accent per answer: the "let me look that up" and the answer itself
+    bot.speak = lambda guild, text, lang=None: asyncio.sleep(0, spoke.append(text) or langs.append(lang) or 0.0)
     ai.run_tool = lambda name, args, req: asyncio.sleep(0, {"results": []})
-    ai.reply_aloud = lambda mem, ch, text, from_voice: asyncio.sleep(0, spoke.append(text))
+    ai.reply_aloud = lambda mem, ch, text, from_voice, lang=None: asyncio.sleep(0, spoke.append(text) or langs.append(lang))
     two_searches = [lambda b: {"content": "", "tool_calls": [call("web_search", {"query": "x"})]}] * 2
     script[:] = two_searches + [lambda b: {"content": "It's at 7."}]
     await ai.handle("when is the game", member, chan, from_voice=True)
     await asyncio.sleep(0)
     assert len(spoke) == 2 and spoke[0] in ai.WORKING["web"][0] + ai.WORKING["web"][1] and spoke[1] == "It's at 7.", spoke
+    assert langs == ["en", "en"] if ai.CONFIG["language"] != "es" else langs == ["es", "es"], langs
     spoke.clear()
     script[:] = two_searches + [lambda b: {"content": "It's at 7."}]
     await ai.handle("when is the game", member, chan)  # typed: the typing indicator is enough
@@ -279,13 +281,69 @@ async def main():
     # it asked something back by voice -> listen for the answer after speaking; statements / typed requests don't
     heard = []
     ai.follow_up_hook = lambda mem, ch: asyncio.sleep(0, heard.append(mem.display_name))
-    bot.speak = lambda guild, text: asyncio.sleep(0, 0.05)
+    bot.speak = lambda guild, text, lang=None: asyncio.sleep(0, 0.05)
     await ai.reply_aloud(member, chan, "Órale, ¿cuál de las dos quieres?", from_voice=True)
     await ai.reply_aloud(member, chan, "Listo, ya quedó la playlist.", from_voice=True)
     await ai.reply_aloud(member, chan, "¿Cuál quieres?", from_voice=False)
     assert heard == ["Jessy"], heard
     print("listens for an answer only after a spoken question OK")
     await runner.cleanup()
+    # saving a playlist from a list changes nothing in the voice channel, so it works from outside it
+    away = ai.Req(SimpleNamespace(display_name="Ana", voice=None, guild=SimpleNamespace(
+        id=99, voice_client=SimpleNamespace(channel=SimpleNamespace(name="Hangout")))), None)
+    assert ai._blocked("save_playlist", {"name": "gym", "songs": [{"title": "AMG"}]}, away) is None
+    assert ai._blocked("save_playlist", {"name": "gym"}, away), "saving the queue is still for people in the channel"
+    assert ai._blocked("queue_songs", {"songs": [{"title": "AMG"}]}, away)
+    print("save a playlist from a list without being in the voice channel OK")
+    # what was done is kept with the reply, so the next request doesn't redo it ("Done, reminder set" -> set again)
+    r = ai.Req(SimpleNamespace(display_name="Ana", voice=None, guild=SimpleNamespace(id=98, voice_client=None)), None)
+    r.done += ["set_reminder", "set_reminder"]
+    ai.remember(4242, {"role": "user", "content": "Ana: remind me at 5"}, "Done, 5 PM.", r)
+    assert ai.history[4242][-1]["content"] == "Done, 5 PM.\n(already done: set_reminder)", ai.history[4242]
+    ai.remember(4242, {"role": "user", "content": "Ana: hi"}, "Hey!", ai.Req(r.member, None))
+    assert ai.history[4242][-1]["content"] == "Hey!", "nothing done: nothing added"
+    print("finished actions remembered with the reply OK")
+    # anyone can see what's in a saved playlist, from any channel (a lookup: nothing plays)
+    import tempfile
+    old_path, ai.PLAYLISTS_PATH = ai.PLAYLISTS_PATH, os.path.join(tempfile.mkdtemp(), "playlists.json")
+    ai._save_playlists({"gta 6": [{"item": "u1", "title": "Nightcall — Kavinsky"}, {"item": "u2", "title": "Gasolina — Daddy Yankee"}]})
+    away = ai.Req(SimpleNamespace(display_name="Ana", voice=None, guild=SimpleNamespace(
+        id=97, voice_client=SimpleNamespace(channel=SimpleNamespace(name="Hangout")))), None)
+    assert ai._blocked("list_playlists", {"name": "gta 6"}, away) is None
+    assert await ai.run_tool("list_playlists", {"name": "GTA 6"}, away) == {
+        "playlist": "gta 6", "songs": ["Nightcall — Kavinsky", "Gasolina — Daddy Yankee"]}
+    assert await ai.run_tool("list_playlists", {}, away) == {"gta 6": 2}
+    assert (await ai.run_tool("list_playlists", {"name": "gym"}, away))["not_found"] == "gym"
+    # while the bot is in a call, changing saved playlists is for the people in it (selfcheck_security); else anyone
+    assert ai._blocked("edit_playlist", {"name": "gta 6"}, away) and ai._blocked("play_playlist", {"name": "gta 6"}, away)
+    away.guild.voice_client = None
+    # remove by position, rename (adding looks songs up online, covered by the real-model test)
+    r = await ai.run_tool("edit_playlist", {"name": "gta 6", "remove_positions": [1], "rename_to": "Vice City"}, away)
+    assert r == {"playlist": "vice city", "songs": 1, "added": 0, "removed": ["Nightcall — Kavinsky"]}, r
+    assert ai._load_playlists() == {"vice city": [{"item": "u2", "title": "Gasolina — Daddy Yankee"}]}
+    ai._save_playlists({"a": [], "b": []})
+    assert "already" in (await ai.run_tool("edit_playlist", {"name": "a", "rename_to": "b"}, away))["error"]
+    assert await ai.run_tool("delete_playlist", {"name": "a"}, away) == {"deleted": "a"}
+    ai.PLAYLISTS_PATH = old_path
+    print("see, edit and delete saved playlists from anywhere OK")
+    for said in ("Renamed: **gta 6** is now **vice city**.", "Ya la guardé, compa.", "Took Midnight City out of gta 6.",
+                 "Listo, borré la playlist.", "Added 3 songs."):
+        assert ai.claims_action(said), said
+    for said in ("You have 2 playlists: gym and vice city.", "Canberra.", "Aquí ando, compa."):
+        assert not ai.claims_action(said), said
+    print("replies claiming an action are caught OK")
+    # the AI knows what's on the Stream view, so "soccer instead" after a paused video means another video
+    real_open, bot.stage_open = bot.stage_open, lambda: True
+    bot.screen[96] = {"kind": "video", "id": "abc", "title": "NFL Highlights", "by": "Jessy", "progress": {"paused": True}}
+    g96 = SimpleNamespace(id=96)
+    assert ai.on_screen(g96) == 'a YouTube video (paused): "NFL Highlights", put up by Jessy'
+    assert 'showing a YouTube video (paused): "NFL Highlights"' in ai.system_prompt("soccer instead", g96)
+    assert ai.on_screen(SimpleNamespace(id=95)) is None and "It's showing" not in ai.system_prompt("x", SimpleNamespace(id=95))
+    bot.stage_open = lambda: False
+    assert ai.on_screen(g96) is None, "closed Stream view: nothing is on screen"
+    bot.stage_open = real_open
+    del bot.screen[96]
+    print("the AI is told what's on the Stream view OK")
     print("AI selfcheck OK")
 
 

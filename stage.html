@@ -37,6 +37,10 @@
   @keyframes blink { 50% { opacity: .35; } }
   .spacer { flex: 1; }
   .where { color: var(--muted); font-size: .9vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* while a video or site is up, YouTube's page covers the screen and the hover buttons can't show: this one can */
+  .layout-toggle { border: 1px solid var(--line); background: #ffffff10; color: var(--text); border-radius: 99px;
+    font: 600 max(12px, .85vw) var(--font); padding: .35vw .9vw; cursor: pointer; }
+  .layout-toggle:hover { background: var(--accent); border-color: var(--accent); color: #fff; }
   .clock { font-weight: 700; font-size: 1.2vw; font-variant-numeric: tabular-nums; }
 
   /* the orb: the agent's face. Its motion says what it's doing */
@@ -160,6 +164,7 @@
     <div class="me"><div class="orb" id="orbSmall" data-s="off"></div><b id="meName">Assistant</b>
       <span class="status" id="status" data-s="off"><i></i><span id="statusText">Off</span></span></div>
     <div class="spacer"></div>
+    <button class="layout-toggle hidden" id="layoutToggle" type="button"></button>
     <span class="where" id="where"></span>
     <span class="clock" id="clock"></span>
   </header>
@@ -203,13 +208,14 @@
   <div class="line"><div id="miniFill"></div></div></div></div>
 <div class="modes" role="group" aria-label="Layout">
   <button data-mode="side" title="Show the side panel">Side panel</button>
-  <button data-mode="mini" title="Just the screen and a small now-playing strip">Minimal</button>
+  <button data-mode="mini" title="Just the screen and a small now-playing strip">Compact</button>
 </div>
 <script src="https://www.youtube.com/iframe_api"></script>
 <script>
 const KEY = "{{PAGE_KEY}}";
 const $ = id => document.getElementById(id);
 let state = null, guild = null, fetchedAt = 0, music = null, panelPlayer = null, ytReady = false;
+let videoAt = null;  // the video on screen: { t, d, paused, at } from its player, for the now-playing bar
 let songId = null, panelId = null, lyricsFor = null, lyrics = {}, seenEvents = 0, embedBlocked = false;
 let mode = "side";
 try { mode = localStorage.getItem("layout") || "side"; } catch {}
@@ -218,9 +224,12 @@ function applyMode() {
   document.body.classList.toggle("side-off", mode === "mini");
   $("lyrics").classList.toggle("hidden", !hasLyrics());
   document.querySelectorAll(".modes button").forEach(b => b.setAttribute("aria-pressed", b.dataset.mode === mode));
+  $("layoutToggle").textContent = mode === "side" ? "⤢ Compact" : "◧ Side panel";
+  $("layoutToggle").title = mode === "side" ? "Hide the side panel (or press S)" : "Show the side panel (or press S)";
 }
 function setMode(m) { mode = m; try { localStorage.setItem("layout", m); } catch {} applyMode(); }
 document.querySelectorAll(".modes button").forEach(b => b.onclick = () => setMode(b.dataset.mode));
+$("layoutToggle").onclick = () => setMode(mode === "side" ? "mini" : "side");
 document.addEventListener("keydown", e => { if (e.key.toLowerCase() === "s") setMode(mode === "side" ? "mini" : "side"); });
 let mouseTimer;
 document.addEventListener("mousemove", () => {  // the layout buttons only show while you're moving the mouse
@@ -446,7 +455,16 @@ function render(s) {
   $("idleHint").innerHTML = "";
   $("idleHint").append(...(!s.running ? ["The bot is off"] : guild && guild.listening ?
     ["Say ", el("b", { textContent: `“${wake}”` }), ", tap 🎤 Talk, or @mention me in Discord"] : ["@mention me in Discord, or invite me to a voice channel"]));
-  if (p) {
+  const v = screenVideo();
+  if (v) {  // a YouTube video is what's playing (no song, or the song waits for it): show the video
+    const paused = videoAt ? videoAt.paused : v.progress && v.progress.paused;
+    $("nowLabel").textContent = paused ? "Paused · video" : "Now playing · video";
+    $("nowTitle").textContent = $("miniTitle").textContent = v.title || "YouTube video";
+    $("nowBy").textContent = $("miniBy").textContent = [v.channel, v.by ? `for ${v.by}` : ""].filter(Boolean).join("  ·  ");
+    const thumb = `https://i.ytimg.com/vi/${v.id}/hqdefault.jpg`;
+    $("nowThumb").style.backgroundImage = `url("${thumb}")`; $("miniArt").src = thumb;
+    $("lyricsInner").replaceChildren(); lyricsFor = null; lyrics = {}; applyMode();
+  } else if (p) {
     $("nowLabel").textContent = p.paused ? "Paused" : "Now playing";
     $("nowTitle").textContent = p.title;
     $("nowBy").textContent = [p.channel, p.requested_by ? `for ${p.requested_by}` : ""].filter(Boolean).join("  ·  ");
@@ -463,10 +481,11 @@ function render(s) {
     $("nowThumb").style.backgroundImage = ""; $("lyricsInner").replaceChildren();
     lyricsFor = null; lyrics = {}; $("fill").style.width = "0"; applyMode();
   }
-  $("nowBar").classList.toggle("hidden", !(p && p.duration));
-  $("mini").classList.toggle("has-song", !!p);
+  $("nowBar").classList.toggle("hidden", v ? !(videoAt && videoAt.d) : !(p && p.duration));
+  $("mini").classList.toggle("has-song", !!(p || v));
   syncMusic(p);
   showPanel(guild && guild.panel);
+  $("layoutToggle").classList.toggle("hidden", !(guild && guild.panel && ["video", "site"].includes(guild.panel.kind)));
   const q = (guild && guild.queue) || [];
   $("next").replaceChildren(...(q.length ? q.slice(0, 4).map((it, i) => el("li", {},
       el("span", { textContent: i + 1 }), el("span", { className: "t", textContent: it.title || it.text }),
@@ -485,8 +504,12 @@ function render(s) {
 
 function tick() {
   $("clock").textContent = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  const p = guild && guild.playing;
-  if (p && p.duration) {
+  const p = guild && guild.playing, v = screenVideo();
+  if (v && videoAt && videoAt.d) {
+    const at = Math.min(videoAt.d, videoAt.t + (videoAt.paused ? 0 : (performance.now() - videoAt.at) / 1000));
+    $("el").textContent = clock(at); $("du").textContent = clock(videoAt.d);
+    $("fill").style.width = $("miniFill").style.width = `${(at / videoAt.d) * 100}%`;
+  } else if (p && p.duration) {
     const at = elapsedNow();
     $("el").textContent = clock(at); $("du").textContent = clock(p.duration);
     $("fill").style.width = $("miniFill").style.width = `${(at / p.duration) * 100}%`;
@@ -494,6 +517,12 @@ function tick() {
   tickLyrics();
 }
 setInterval(tick, 250); tick();
+function screenVideo() {  // the YouTube video on screen, when it's what's playing (not just beside a song)
+  const v = guild && guild.panel;
+  if (!v || v.kind !== "video" || (guild.playing && !v.pauses)) return null;
+  if (videoAt && videoAt.id !== v.id) videoAt = null;  // a different video now
+  return v;
+}
 async function reportVideo() {  // where the video on screen is, so the app can show it with its controls
   const shown = guild && guild.panel;
   if (!panelId || !shown || shown.kind !== "video") return;
@@ -503,7 +532,10 @@ async function reportVideo() {  // where the video on screen is, so the app can 
   else if (!f.classList.contains("hidden") && f.duration) st = { t: f.currentTime, d: f.duration, paused: f.paused };
   else if (panelPlayer && panelPlayer.getDuration && panelPlayer.getDuration())
     st = { t: panelPlayer.getCurrentTime(), d: panelPlayer.getDuration(), paused: panelPlayer.getPlayerState() !== YT.PlayerState.PLAYING };
-  if (st) api("/api/action", { guild: guild.id, action: "video_progress", id: shown.id, ...st });
+  if (st) {
+    videoAt = { ...st, id: shown.id, at: performance.now() };
+    api("/api/action", { guild: guild.id, action: "video_progress", id: shown.id, ...st });
+  }
 }
 setInterval(reportVideo, 1000);
 async function poll() {

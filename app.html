@@ -347,13 +347,14 @@
       <div class="card">
         <h3>Try it in Discord</h3>
         <ul class="tries">
+          <li><span class="emo">👋</span><div><b>Bring it into your call</b><code><span class="pfx">.</span>join</code><span class="hint">Join a voice channel first. Then <span class="pfx">.</span>listen to talk to it hands-free (Chat + voice).</span></div></li>
           <li><span class="emo">💬</span><div><b>Ask anything</b><code><span class="who">@bot</span> who plays tonight?</code></div></li>
           <li><span class="emo">📰</span><div><b>Catch up on a channel</b><code><span class="who">@bot</span> catch me up</code></div></li>
           <li><span class="emo">📚</span><div><b>Answer from your docs</b><code><span class="who">@bot</span> what's our refund policy?</code></div></li>
           <li><span class="emo">⏰</span><div><b>Reminders</b><code><span class="who">@bot</span> remind me at 3pm to call Ana</code></div></li>
           <li><span class="emo">📝</span><div><b>Meeting notes in voice</b><code><span class="pfx">.</span>notes</code></div></li>
           <li><span class="emo">🎶</span><div><b>Music</b><code><span class="pfx">.</span>play lo-fi beats</code></div></li>
-          <li><span class="emo">🎙️</span><div><b>Hands-free</b><span class="hint">In <i>Chat + voice</i>, say “<span class="wake">hey pancake</span>” in a voice channel.</span></div></li>
+          <li><span class="emo">🎙️</span><div><b>Hands-free</b><span class="hint">In <i>Chat + voice</i>, after <span class="pfx">.</span>join and <span class="pfx">.</span>listen, say “<span class="wake">hey pancake</span>”.</span></div></li>
         </ul>
       </div>
     </div>
@@ -593,20 +594,21 @@ document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => showTab(b
 document.querySelectorAll("[data-goto]").forEach(b => b.onclick = e => { e.preventDefault(); showTab(b.dataset.goto, b.dataset.focus); });
 /* knowledge base: files in the knowledge folder, edited here */
 let kbFiles = [], kbDirty = false;
-function kbShow(name) {
+function kbShow(name) {  // name: a file, "" for a new file, undefined for the first file
   const NEW = "";
   $("kbFile").replaceChildren(...kbFiles.map(k => el("option", { value: k.name, textContent: k.name })),
                               el("option", { value: NEW, textContent: "+ New file" }));
-  $("kbFile").value = kbFiles.some(k => k.name === name) ? name : (kbFiles[0] ? kbFiles[0].name : NEW);
+  $("kbFile").value = name === NEW || kbFiles.some(k => k.name === name) ? name : (kbFiles[0] ? kbFiles[0].name : NEW);
   const cur = kbFiles.find(k => k.name === $("kbFile").value);
   $("kbText").value = cur ? cur.text : "";
   $("kbNameRow").hidden = !!cur; $("kbDelete").hidden = !cur; $("kbName").value = ""; kbDirty = false;
+  if (!cur && name === NEW) $("kbName").focus();
 }
 async function kbLoad() {
   if (kbDirty) return;  // back on the tab with unsaved typing: keep it
   const r = await api("/api/knowledge");
   if (r.error) return say("kbMsg", r.error, false);
-  kbFiles = r.files; $("kbFolder").textContent = r.folder; kbShow($("kbFile").value);
+  kbFiles = r.files; $("kbFolder").textContent = r.folder; kbShow($("kbFile").options.length ? $("kbFile").value : undefined);
 }
 $("kbText").oninput = () => kbDirty = true;
 $("kbFile").onchange = () => { kbShow($("kbFile").value); say("kbMsg", ""); };
@@ -623,7 +625,7 @@ $("kbDelete").onclick = async () => {
   if (!name || !confirm(`Delete ${name}? The assistant will stop using it.`)) return;
   const r = await api("/api/knowledge_delete", { name });
   if (r.error) return say("kbMsg", r.error, false);
-  kbFiles = r.files; kbShow(""); say("kbMsg", `Deleted ${name}.`, true);
+  kbFiles = r.files; kbShow(undefined); say("kbMsg", `Deleted ${name}.`, true);
 };
 let savedTab = null;
 try { savedTab = localStorage.getItem("tab"); } catch {}
@@ -748,7 +750,9 @@ function render(s) {
   else song.textContent = g && g.loading ? "Loading the next song…" : "Nothing playing";
   $("by").textContent = p ? p.by :
     !running ? "Start the bot, then play a song from Discord." :
-    !st ? "Give it a few seconds." : `Type ${f.prefix.value || "."}play and a song in Discord, or add one below.`;
+    !st ? "Give it a few seconds." :
+    !(g && g.channel) ? `In Discord, join a voice channel and type ${f.prefix.value || "."}join to bring me in.` :
+    `Type ${f.prefix.value || "."}play and a song in Discord, or add one below.`;
   $("bar").hidden = !(p && p.duration); $("controls").hidden = !g;
   $("toggleIcon").innerHTML = p && !p.paused ? ICON_PAUSE : ICON_PLAY;
   $("toggle").setAttribute("aria-label", p && !p.paused ? "Pause" : "Resume");

@@ -449,7 +449,7 @@ class Ears(discord.sinks.Sink):
             import tts
             es = (CONFIG["language"] if CONFIG["language"] != "auto" else tts.language(text)) == "es"
             self.partial = (user.id, text)
-            await asyncio.sleep(await bot.speak(vc.guild, GO_ON[es]) + 0.2)
+            await asyncio.sleep(await bot.speak(vc.guild, GO_ON[es], "es" if es else "en") + 0.2)
             if self.open_window(user):
                 return
             self.partial = (None, "")  # someone else grabbed the bot meanwhile: go with what we have
@@ -519,8 +519,18 @@ def parse(text: str) -> tuple[str | None, str]:
 INSTANT = {"skip", "pause", "resume", "stop", "leave", "shuffle", "queue"}  # answered directly even when the AI is on
 
 
+def quick_command(text: str) -> bool:
+    """skip / stop / queue... run at once only as a short command of their own ("skip", "Discord, para la música");
+    inside a sentence they're ordinary words ("guárdala para el gym", "save it for next time")."""
+    name = parse(text)[0]
+    cmd = (after_wake(text) if after_wake(text) is not None else text).split()
+    return name in INSTANT and 0 < len(cmd) <= 3 and parse(cmd[0])[0] == name
+
+
 async def run_voice_command(text: str, member: discord.Member, channel, meant: bool = False):
     name, arg = parse(text)
+    if name in INSTANT and not quick_command(text) and CONFIG["ai_enabled"]:
+        name = None  # "guárdala para el gym" isn't "stop": the AI gets the whole sentence
     # one word after the wake word is usually a false alarm; after Talk or a question ("Despacito.") it's the answer
     if CONFIG["ai_enabled"] and name not in INSTANT and (meant or len(text.split()) >= 2):
         # "pon algo tranquilo" or "make a sad playlist": the AI picks real songs instead of a literal search
@@ -607,7 +617,7 @@ async def meeting_control(req, action: str) -> dict:
         await say(req.channel, f"📝 Taking meeting notes in **{vc.channel.name}**: everything said there is transcribed"
                                f"{where} until `{CONFIG['prefix']}notes stop`. The notes and transcript are posted here.",
                   view=stop)
-        asyncio.create_task(bot.speak(req.guild, "Meeting notes on. I'm transcribing this channel."))
+        asyncio.create_task(bot.speak(req.guild, "Meeting notes on. I'm transcribing this channel.", "en"))
         return {"started": True, "voice_channel": vc.channel.name}
     if not e or not e.meeting:
         return {"error": "no meeting notes are being taken"}

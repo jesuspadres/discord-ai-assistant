@@ -32,6 +32,8 @@ async def main():
     r_in.read_outside_text = True
     assert ai._blocked("delete_playlist", {"name": "gym"}, r_in) and ai._blocked("control", {"action": "leave"}, r_in)
     assert ai._blocked("remove_songs", {"positions": [1]}, r_in) and ai._blocked("control", {"action": "skip"}, r_in)
+    assert ai._blocked("edit_playlist", {"name": "gym", "remove_positions": [1]}, r_in)
+    assert not ai._blocked("edit_playlist", {"name": "gym", "add": [{"title": "AMG"}]}, r_in), "adding songs isn't destructive"
     assert not ai._blocked("queue_songs", {"songs": [], "play_now": True}, r_in), "search then play now still works"
     assert {"show_video", "open_link", "identify_song"} <= ai.OUTSIDE_TEXT_TOOLS
     assert not ai._blocked("queue_songs", {"songs": []}, r_in), "normal actions still work after a search"

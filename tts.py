@@ -12,14 +12,20 @@ VOICES = {"ald": "vits-piper-es_MX-ald-medium/es_MX-ald-medium.onnx",       # ma
 
 # common words decide which voice reads a reply (Spanglish: whichever language has more of them)
 EN_WORDS = set("the and you your is are i i'm it it's this that to for with of on in what here there playing song songs "
-               "next got let me my now up more added queue done just some all be can will we they".split())
+               "next got let me my now up more added queue done just some all be can will we they why how who when where do does did was were so please play skip good morning hello thanks thank yeah yes".split())
 ES_WORDS = set("el la los las de que y en un una es te se con por para pa ya ahí aquí va mi tu lo le del al ese esa "
-               "rolas rola canción canciones listo órale compa puse puro pura mas más bien carnal".split())
+               "rolas rola canción canciones listo órale compa puse puro pura mas más bien carnal qué cómo quién dónde cuándo porque está pon ponle ponme".split())
 
 
 def language(text: str) -> str:
+    return said_in(text) or "es"  # a tie reads in Spanish
+
+
+def said_in(text: str) -> str | None:
+    """"en" or "es" when one language clearly has more of its common words, else None."""
     words = re.findall(r"[a-záéíóúñü']+", text.lower())
-    return "en" if sum(w in EN_WORDS for w in words) > sum(w in ES_WORDS for w in words) else "es"
+    en, es = sum(w in EN_WORDS for w in words), sum(w in ES_WORDS for w in words)
+    return "en" if en > es else "es" if es > en else None
 
 
 def espeak_data() -> str:
@@ -78,6 +84,8 @@ if __name__ == "__main__":  # self-check
     assert language("Done! I added 12 songs to the queue, enjoy") == "en"
     assert language("¡Listo, compa! Ahí van 14 belicones pa' la banda") == "es"
     assert language("Ya quedó, puse the playlist en la queue") == "es"  # Spanglish, mostly Spanish
+    assert said_in("Discord why is Mike so annoying") == "en" and said_in("oye qué onda") == "es"
+    assert said_in("Despacito") is None  # a song name alone: no clear language
     import settings
     assert set(VOICES) == set(settings.PIPER_VOICES), "every voice the app offers has a file, and the reverse"
     for name in VOICES:

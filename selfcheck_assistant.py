@@ -236,7 +236,7 @@ async def main():
     bot_voice.transcribe = real_transcribe  # the real offline recognizer from here on
     asked = []
     real_speak = bot.speak
-    bot.speak = lambda guild, text: asyncio.sleep(0, asked.append(text) or 0.1)
+    bot.speak = lambda guild, text, lang=None: asyncio.sleep(0, asked.append(text) or 0.1)
     say = lambda text: np.frombuffer(tts.synth(text, "en", 1.0), np.int16).astype(np.float32)
 
     async def talk(*parts):  # (audio, seconds of noise after it), fed live after a Talk press; returns what was asked

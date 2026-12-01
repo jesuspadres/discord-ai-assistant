@@ -464,8 +464,9 @@ def thinking(guild: discord.Guild, on: bool):
             vc.stop()
 
 
-async def speak(guild: discord.Guild, text: str) -> float:
-    """Say a reply out loud in the voice channel (if voice replies are on). Music pauses for it.
+async def speak(guild: discord.Guild, text: str, lang: str | None = None) -> float:
+    """Say a reply out loud in the voice channel (if voice replies are on). Music pauses for it. lang: "en" / "es"
+    when the caller knows it (the whole answer then keeps one accent); else the setting, else guessed from the text.
     Returns how many seconds of speech were queued (0 if nothing was said)."""
     vc = guild.voice_client
     if not CONFIG["tts_enabled"] or not vc or not vc.is_connected():
@@ -473,17 +474,16 @@ async def speak(guild: discord.Guild, text: str) -> float:
     try:
         import tts
         pcm = None
+        lang = lang or (CONFIG["language"] if CONFIG["language"] != "auto" else tts.language(tts.clean(text)))
         if CONFIG["tts_engine"] == "elevenlabs" and (said := tts.clean(text)):
             try:
                 import elevenlabs
-                es = (CONFIG["language"] if CONFIG["language"] != "auto" else tts.language(said)) == "es"
-                voice = (CONFIG["elevenlabs_voice_es"] if es else "") or CONFIG["elevenlabs_voice"]
-                pcm = await asyncio.to_thread(elevenlabs.synth, said, voice)
+                voice = (CONFIG["elevenlabs_voice_es"] if lang == "es" else "") or CONFIG["elevenlabs_voice"]
+                pcm = await asyncio.to_thread(elevenlabs.synth, said, voice, lang)
             except Exception as e:  # bad key, out of credits, offline: the free voice still speaks
                 log.warning(f"[tts] ElevenLabs failed, using the offline voice: {e}")
         if pcm is None:
-            pcm = await asyncio.to_thread(tts.synth, text, CONFIG["tts_voice"], CONFIG["tts_speed"],
-                                          None if CONFIG["language"] == "auto" else CONFIG["language"], CONFIG["tts_voice_en"])
+            pcm = await asyncio.to_thread(tts.synth, text, CONFIG["tts_voice"], CONFIG["tts_speed"], lang, CONFIG["tts_voice_en"])
     except Exception as e:  # missing voice files, etc.: the text reply was already sent
         log.warning(f"[tts] couldn't speak: {e}")
         return 0.0
@@ -843,14 +843,17 @@ class Controls(discord.ui.View):
 
 def help_embed() -> discord.Embed:
     p = CONFIG["prefix"]
-    cmds = ["play <song or link>", "add <song or link>", "watch <video or link>", "seek <1:23>", "ff [secs]",
+    cmds = ["join", "play <song or link>", "add <song or link>", "watch <video or link>", "seek <1:23>", "ff [secs]",
             "rewind [secs]", "volume <0-200>", "skip", "pause", "resume", "stop", "leave", "shuffle", "queue",
-            "join", "panel"]
+            "panel"]
     if push_to_talk:
         cmds += ["listen", "unlisten", "notes [stop]"]
     if CONFIG["ai_enabled"]:
         cmds.append("ai <anything>")
     e = discord.Embed(title="❔  Commands", color=ACCENT, description="  ".join(f"`{p}{c}`" for c in cmds))
+    e.add_field(name="👋 Start here", inline=False,
+                value=f"Join a voice channel, then type `{p}join`: I come into your call and post the controls."
+                      + (f" Then `{p}listen` (or 👂) so you can talk to me." if push_to_talk else ""))
     if push_to_talk:
         e.add_field(name="🎙️ Voice", inline=False,
                     value=f'Say "{CONFIG["wake_word"]}" then play / skip / pause / stop…, or tap 🎤 Talk.')

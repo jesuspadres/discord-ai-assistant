@@ -71,12 +71,13 @@ def add_voice(owner: str, voice_id: str, name: str) -> str:
     return out.get("voice_id") or voice_id
 
 
-def synth(text: str, voice_id: str = "") -> bytes:
-    """Text -> 48 kHz stereo int16 PCM for Discord."""
+def synth(text: str, voice_id: str = "", language: str | None = None) -> bytes:
+    """Text -> 48 kHz stereo int16 PCM for Discord. language "en" / "es" fixes the accent; without it ElevenLabs
+    guesses from the text, and short lines ("One sec, checking.") can come out in the other language's accent."""
     import numpy as np
     voice = voice_id or _default_voice()
     pcm = _call(f"/text-to-speech/{voice}?output_format=pcm_48000",
-                json.dumps({"text": text, "model_id": TTS_MODEL}).encode())
+                json.dumps({"text": text, "model_id": TTS_MODEL, **({"language_code": language} if language else {})}).encode())
     return np.repeat(np.frombuffer(pcm[: len(pcm) // 2 * 2], np.int16), 2).tobytes()  # mono -> L/R
 
 
@@ -125,6 +126,8 @@ if __name__ == "__main__":  # self-check with a fake API: no key, no credits
     assert list(out) == [1, 1, -2, -2, 3, 3], out  # mono 48 kHz -> stereo for Discord
     assert sent[-1][0] == "/text-to-speech/abc123?output_format=pcm_48000", "no voice ID: the account's first voice"
     assert json.loads(sent[-1][1]) == {"text": "hola", "model_id": TTS_MODEL}
+    synth("One sec, checking.", "v1", "en")  # the accent is fixed, not guessed from a short line
+    assert json.loads(sent[-1][1]) == {"text": "One sec, checking.", "model_id": TTS_MODEL, "language_code": "en"}
     assert transcribe(np.zeros(1600, np.float32), "en") == "play despacito"
     path, body, ctype = sent[-1]
     assert path == "/speech-to-text" and ctype.startswith("multipart/form-data; boundary=")
