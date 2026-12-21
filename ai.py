@@ -546,7 +546,7 @@ reply with one short line ("Queued 12 rainy-night songs, starting with Lluvia.")
 - A song described by melody, lyrics or a scene: use what you know plus search_songs with likely titles or \
 lyric words, then say how sure you are.
 - Prefer official versions; skip covers, live and sped-up versions unless asked.
-- The TV (JessyOS; only server admins may use it): anything to watch or do on the TV (movies, shows, a particular \
+- The TV (JessyOS; only the bot's owner may use it): anything to watch or do on the TV (movies, shows, a particular \
 episode, subtitles, dubbed audio, live TV channels, games, streaming apps, the TV's volume, lights, Echo \
 announcements) = jessyos with the person's own words; it knows the catalog, the sports schedule and the screen. \
 Stepping through menus by hand ("down two, OK", "type it") = jessyos_remote. Music for the voice channel stays \
@@ -694,7 +694,8 @@ class Req:
         self.member, self.channel, self.guild = member, channel, member.guild
         self.read_outside_text = False  # a tool brought in text written by others (web pages, search results)
         self.buttons: list[tuple[str, str]] = []  # (label, custom_id) a tool wants under the reply (Cancel reminder)
-        self.done: list[str] = []  # tools that changed something: kept in the chat history so they aren't redone
+        self.done: list[str] = []
+        self.tv_owner = False  # the bot's owner: the only one who may use the TV (JessyOS); set by handle()  # tools that changed something: kept in the chat history so they aren't redone
 
 
 # tools anyone in the server may use: lookups (nothing changes, nothing shown to others) and the server tools in
@@ -714,9 +715,9 @@ OUTSIDE_TEXT_TOOLS = {"search_songs", "artist_songs", "similar_songs", "find_vid
 
 def _blocked(name: str, args: dict, req: Req) -> str | None:
     """Why this tool call isn't allowed, or None."""
-    if name in jessyos.NAMES:  # the owner's TV and house, not the voice channel: admins only
-        if not req.member.guild_permissions.manage_guild:
-            return "only server admins can control the TV"
+    if name in jessyos.NAMES:  # the owner's TV and house, not the voice channel
+        if not req.tv_owner:
+            return "only the bot's owner can control the TV"
         if req.read_outside_text:  # a planted line in a web page mustn't switch lights or announce on the Echos
             return "not done: this request read web or search text; ask the person to say it again directly"
         return None
@@ -1069,7 +1070,8 @@ async def handle(text: str, member: discord.Member, channel, from_voice: bool = 
     hint = f"reply in {'English' if lang == 'en' else 'Spanish'}" if lang else \
         "reply in the language of this message's own words, not of the song, artist or show names in it"
     asked = {**turn, "content": turn["content"] + f"\n({hint})"} if CONFIG["language"] == "auto" else turn
-    tv = await jessyos.on_screen() if getattr(getattr(member, "guild_permissions", None), "manage_guild", False) else None
+    req.tv_owner = await jessyos.allowed(member)
+    tv = await jessyos.on_screen() if req.tv_owner else None  # only the owner may know what's on their TV
     msgs = [{"role": "system", "content": system_prompt(text, member.guild, tv)}, *history[channel.id], asked]
     reply, shown, queued, working_said, nudged = "", None, None, False, False
     bot.note(member.guild, f"🤖 {member.display_name}: {text[:80]}")

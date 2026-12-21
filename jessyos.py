@@ -1,5 +1,5 @@
 """JessyOS (the TV launcher on this Mac, ~/jessy-os) for the AI: put things on the TV through JessyOS's own Claude, or
-press its remote keys to move around the screen. Talks to the JessyOS hub as a paired phone does; an admin pairs it
+press its remote keys to move around the screen. Talks to the JessyOS hub as a paired phone does; the bot's owner pairs it
 once with `.jessyos pair` (the TV shows the code). ai.py merges these tools into its list."""
 import asyncio, contextlib, json, re, time
 
@@ -37,6 +37,15 @@ TOOLS = [
 NAMES = {t["function"]["name"] for t in TOOLS}
 
 
+async def allowed(user) -> bool:
+    """The TV is in the bot owner's home: only whoever owns this bot's Discord application (or its team) may use it,
+    not the admins of every server the bot is in."""
+    try:
+        return await client.is_owner(user)
+    except Exception:  # Discord didn't say who owns the bot: no TV
+        return False
+
+
 class HubError(Exception):
     pass
 
@@ -61,14 +70,14 @@ async def _hub(token: str):
         async with ws:
             hello = await _until(ws, lambda m: m["t"] == "hello", 5)
             if token and hello.get("role") != "phone":
-                raise HubError(f"JessyOS forgot this pairing: an admin types `{CONFIG['prefix']}jessyos pair` again")
+                raise HubError(f"JessyOS forgot this pairing: the bot's owner types `{CONFIG['prefix']}jessyos pair` again")
             yield ws
 
 
 def _token() -> str:
     if token := keyring.get_password(bot.KEYRING_SERVICE, TOKEN):
         return token
-    raise HubError(f"not connected to JessyOS yet: a server admin types `{CONFIG['prefix']}jessyos pair` once")
+    raise HubError(f"not connected to JessyOS yet: the bot's owner types `{CONFIG['prefix']}jessyos pair` once")
 
 
 async def ask(request: str) -> dict:
@@ -127,8 +136,8 @@ async def jessyos_command(ctx, action: str = ""):
     p = CONFIG["prefix"]
     if action != "pair":
         return await say(ctx, f"`{p}jessyos pair` connects me to JessyOS. Then just ask me to put things on the TV.")
-    if not ctx.author.guild_permissions.manage_guild:
-        return await say(ctx, "Only server admins can connect the TV.")
+    if not await allowed(ctx.author):
+        return await say(ctx, "Only the bot's owner (whoever made it in the Discord Developer Portal) can connect the TV.")
     is_code = lambda m: m.author == ctx.author and m.channel == ctx.channel and re.fullmatch(r"\s*\d{6}\s*", m.content)
     try:
         async with _hub("") as ws:  # the TV shows the code only while an unpaired device is connected

@@ -54,7 +54,7 @@ That's it. The **Get started** checklist on Home shows anything still missing.
 | Meeting notes | `.notes`, `.notes stop` |
 | Talk without the wake word | press 🎤 **Talk** on the bot's card |
 | See every command | `.help` |
-| Control the TV (JessyOS; admins only, address in the Assistant tab) | `.jessyos pair` once (type the code the TV shows), then "put on ESPN", "play The Office S3E10 with Spanish subtitles", "next episode", "who's in this?", "go down two and press OK" |
+| Control the TV (JessyOS; the bot's owner only, address in the Assistant tab) | `.jessyos pair` once (type the code the TV shows), then "put on ESPN", "play The Office S3E10 with Spanish subtitles", "next episode", "who's in this?", "go down two and press OK" |
 
 - **Knowledge base**: in the app's **Knowledge** tab, make a file and start each topic with a heading like
   `# Refund policy`. The assistant answers from it and names the file. Changes work right away.

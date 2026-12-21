@@ -62,9 +62,10 @@ async def main():
     await web.TCPSite(runner, "127.0.0.1", 8798).start()
     del keys[jessyos.TOKEN]
 
-    # pairing: an admin types the TV's code; a non-admin can't start it
+    # pairing: the bot's owner types the TV's code; anyone else can't start it
+    bot.client.owner_id, bot.client.owner_ids = 1, set()  # is_owner without asking Discord
     chan = Chan()
-    author = SimpleNamespace(guild_permissions=SimpleNamespace(manage_guild=True))
+    author = SimpleNamespace(id=1, guild_permissions=SimpleNamespace(manage_guild=False))  # owner, not a server admin
     ctx = SimpleNamespace(author=author, channel=chan, send=chan.send)
     for typed, ok in (("654321", False), (f" {CODE} ", True)):
         msg = SimpleNamespace(author=author, channel=chan, content=typed)
@@ -74,9 +75,9 @@ async def main():
         bot.client.wait_for = wait_for
         await jessyos.jessyos_command(ctx, "pair")
         assert ("Connected" in chan.sent[-1]) == ok and (keys.get(jessyos.TOKEN) == TOKEN) == ok, chan.sent
-    await jessyos.jessyos_command(SimpleNamespace(author=SimpleNamespace(guild_permissions=SimpleNamespace(manage_guild=False)),
+    await jessyos.jessyos_command(SimpleNamespace(author=SimpleNamespace(id=2, guild_permissions=SimpleNamespace(manage_guild=True)),
                                                   channel=chan, send=chan.send), "pair")
-    assert "Only server admins" in chan.sent[-1]
+    assert "Only the bot's owner" in chan.sent[-1]  # a server admin who doesn't own the bot
 
     # a request: what JessyOS did and said for this one, not the older conversation
     r = await run("jessyos", {"request": "play The Office S3E10"})
@@ -103,11 +104,11 @@ async def main():
     keys[jessyos.TOKEN] = "stale"
     assert "forgot this pairing" in (await run("jessyos", {"request": "x"}))["error"]
 
-    # the AI's rules: admins only, and never right after reading outside text
+    # the AI's rules: the bot's owner only, and never right after reading outside text
     req = SimpleNamespace(guild=SimpleNamespace(voice_client=None), read_outside_text=False,
-                          member=SimpleNamespace(guild_permissions=SimpleNamespace(manage_guild=False)))
-    assert "admins" in ai._blocked("jessyos", {}, req)
-    req.member.guild_permissions.manage_guild = True
+                          tv_owner=False, member=SimpleNamespace(id=2))
+    assert "owner" in ai._blocked("jessyos", {}, req)
+    req.tv_owner = await jessyos.allowed(SimpleNamespace(id=1))
     assert ai._blocked("jessyos_remote", {}, req) is None
     req.read_outside_text = True
     assert "not done" in ai._blocked("jessyos", {}, req)
