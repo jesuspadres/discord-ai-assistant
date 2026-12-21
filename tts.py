@@ -10,11 +10,27 @@ VOICES = {"ald": "vits-piper-es_MX-ald-medium/es_MX-ald-medium.onnx",       # ma
           "hfc_female": "vits-piper-en_US-hfc_female-medium/en_US-hfc_female-medium.onnx",
           "alan": "vits-piper-en_GB-alan-medium/en_GB-alan-medium.onnx"}
 
-# common words decide which voice reads a reply (Spanglish: whichever language has more of them)
-EN_WORDS = set("the and you your is are i i'm it it's this that to for with of on in what here there playing song songs "
-               "next got let me my now up more added queue done just some all be can will we they why how who when where do does did was were so please play skip good morning hello thanks thank yeah yes".split())
-ES_WORDS = set("el la los las de que y en un una es te se con por para pa ya ahí aquí va mi tu lo le del al ese esa "
-               "rolas rola canción canciones listo órale compa puse puro pura mas más bien carnal qué cómo quién dónde cuándo porque está pon ponle ponme".split())
+# common words decide the language of a message or reply (Spanglish: whichever has more of them). Words both
+# languages use ("me", "no", "a", "top", "ok", "playlist") are in neither.
+EN_WORDS = set("""the an and or but you your yours i i'm im it it's its this that these those to for with of on in at from
+by about what what's whats here there their they them we us our is are am was were be been being do does did don't
+doesn't can can't could will would should may might must have has had not yes yeah yep nope please thanks thank hello
+hi good great nice play playing put turn up down louder quieter skip next previous back stop pause resume add queue
+song songs music track tracks something some any more less again now then just only also too very really how who when
+where why which give show tell find search look watch open close start make let like want need know think go going get
+got set remind minute minutes hour hours today tomorrow tonight morning night week first last other another same new
+old best latest every each lights light volume episode season movie show subtitles channel game score okay sure done
+added""".split())
+ES_WORDS = set("""el la los las un una unos unas y o pero tú tu tus yo mi mis te se lo le les nos él ella ellos ellas es
+son está están estoy era fue ser estar hay de del al en con por para pa que qué como cómo cuando cuándo donde dónde
+quien quién cual cuál porque sí si ya ahí aquí allí este esta esto ese esa eso estos esas muy más mas menos también
+otra otro otras otros todo toda todos todas algo nada cosa bien mal bueno buena gracias hola oye órale ándale va vale
+listo compa carnal güey wey pon ponle ponme ponte pongan quita quítale súbele subele bájale bajale sube baja salta
+siguiente anterior detente pausa sigue agrega añade cola canción canciones cancion rola rolas música musica lista toca
+reproduce busca buscar muestra enseña dime dame abre cierra quiero quieres puedes puede necesito sabes recuérdame
+recuerdame minutos hora horas hoy mañana noche semana primera primero última último nueva nuevo mejores mejor éxitos
+exitos luces luz volumen tele episodio temporada película pelicula subtítulos subtitulos canal partido puse puro pura
+dale ahorita""".split())
 
 
 def language(text: str) -> str:
@@ -22,9 +38,13 @@ def language(text: str) -> str:
 
 
 def said_in(text: str) -> str | None:
-    """"en" or "es" when one language clearly has more of its common words, else None."""
-    words = re.findall(r"[a-záéíóúñü']+", text.lower())
-    en, es = sum(w in EN_WORDS for w in words), sum(w in ES_WORDS for w in words)
+    """"en" or "es" when one language clearly has more of its common words, else None. The first words count more:
+    they're the request ("play…", "pon…"); song, artist and show names, often in the other language, come after."""
+    text = re.sub(r'"[^"]*"|“[^”]*”', " ", text.lower())  # a quoted name says nothing about the speaker
+    words = re.findall(r"[a-záéíóúñü']+", text)
+    weight = lambda i: (3, 2)[i] if i < 2 else 1
+    en = sum(weight(i) for i, w in enumerate(words) if w in EN_WORDS)
+    es = sum(weight(i) for i, w in enumerate(words) if w in ES_WORDS) + 2 * bool(re.search(r"[¿¡]", text))
     return "en" if en > es else "es" if es > en else None
 
 
@@ -86,6 +106,13 @@ if __name__ == "__main__":  # self-check
     assert language("Ya quedó, puse the playlist en la queue") == "es"  # Spanglish, mostly Spanish
     assert said_in("Discord why is Mike so annoying") == "en" and said_in("oye qué onda") == "es"
     assert said_in("Despacito") is None  # a song name alone: no clear language
+    for text, lang in [("Play mexico top 50", "en"), ("pon el top 50 de mexico", "es"), ("play la bachata by manuel turizo", "en"),
+                       ("pon the weeknd", "es"), ("turn on spanish subtitles", "en"), ("ponle subtítulos en inglés", "es"),
+                       ("what's this song", "en"), ("¿qué canción es esta?", "es"), ("skip this one", "en"), ("súbele", "es"),
+                       ('play "la vida es un carnaval"', "en"), ("pon algo para el gym", "es"), ("play something chill", "en"),
+                       ("next episode", "en"), ("siguiente episodio", "es"), ("louder", "en"), ("quítale", "es")]:
+        assert said_in(text) == lang, (text, said_in(text))
+    assert said_in("Bad Bunny") is None  # names alone: the model decides
     import settings
     assert set(VOICES) == set(settings.PIPER_VOICES), "every voice the app offers has a file, and the reverse"
     for name in VOICES:
@@ -95,3 +122,4 @@ if __name__ == "__main__":  # self-check
         assert 0.8 < fast < normal < 5 and fast / normal < 0.88, (name, normal, fast)
         print(f"{name}: {normal:.1f} s at normal speed, {fast:.1f} s at 1.25x OK")
     print("tts OK")
+

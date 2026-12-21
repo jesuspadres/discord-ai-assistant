@@ -391,6 +391,14 @@
         <input class="field" name="ai_base_url" required aria-label="API address">
       </div>
     </div>
+    <div class="card">
+      <h3>JessyOS (TV)</h3>
+      <p class="lead">Lets server admins control the TV. Type <code>.jessyos pair</code> in Discord once to connect.</p>
+      <div class="set">
+        <div><b>Address</b><span class="hint">ws://127.0.0.1:8642 when JessyOS runs on this computer.</span></div>
+        <input class="field" name="jessyos_url" required aria-label="JessyOS address">
+      </div>
+    </div>
   </section>
 
   <!-- VOICE -->
@@ -846,7 +854,7 @@ function showRangeText() {
 f.addEventListener("input", () => { showRangeText(); setDirty(true); });
 f.addEventListener("change", e => { setDirty(true); if (["tts_engine", "language"].includes(e.target.name)) renderVoices(); });
 const FIELDS = ["prefix", "volume", "card_refresh", "wake_word", "wake_threshold", "end_silence", "answer_wait", "ai_model",
-                "ai_base_url", "ai_personality", "language", "tts_engine", "stt_engine", "elevenlabs_voice", "elevenlabs_voice_es",
+                "ai_base_url", "jessyos_url", "ai_personality", "language", "tts_engine", "stt_engine", "elevenlabs_voice", "elevenlabs_voice_es",
                 "tts_voice", "tts_voice_en", "tts_speed", "tts_volume"];
 const NUMBERS = new Set(["volume", "card_refresh", "wake_threshold", "end_silence", "answer_wait", "tts_speed", "tts_volume"]);
 function fillSettings(s) {

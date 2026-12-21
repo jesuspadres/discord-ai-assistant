@@ -104,6 +104,17 @@ async def main():
     assert len(t) == 3 and time.monotonic() - start < 0.8, f"lookups ran one after another ({time.monotonic() - start:.1f}s)"
     print("queue by song name, parallel lookups OK")
 
+    # 1c') "play mexico top 50": a country's official chart, the number asked for, the bot confirms with its name
+    saved_q = list(bot.queues[42])
+    bot.queues[42].clear()
+    r = await ai.run_tool("play_youtube_playlist", {"country": "mx", "limit": 50, "play_now": True}, ai.Req(member, chan))
+    assert r["queued"] == 50 == len(bot.queues[42]) and "Mexico" in r["playlist"] and r["now"], r
+    r = await ai.run_tool("play_youtube_playlist", {"query": "reggaeton hits", "limit": 40}, ai.Req(member, chan))
+    assert r["queued"] == 40 and r["playlist"], r
+    bot.queues[42].clear()
+    bot.queues[42].extend(saved_q)
+    print("charts and playlists from YouTube Music OK")
+
     # 1c) times in search results / pages: the bot converts and compares them (the model gets this wrong)
     import datetime, zoneinfo
     at = datetime.datetime(2026, 11, 25, 9, 50, tzinfo=zoneinfo.ZoneInfo("America/Phoenix"))

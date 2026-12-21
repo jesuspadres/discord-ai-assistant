@@ -1210,7 +1210,7 @@ async def help(ctx: commands.Context):
     await ctx.send(random.choice(CONFIG["intros"]) or None, embed=help_embed())
 
 
-OPEN_COMMANDS = {"help", "queue", "panel", "ai"}  # look-only (the AI checks each of its own actions)
+OPEN_COMMANDS = {"help", "queue", "panel", "ai", "jessyos"}  # look-only, or checks its own (the AI checks each action)
 
 
 @client.check

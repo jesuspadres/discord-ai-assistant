@@ -38,6 +38,7 @@ DEFAULTS = {
     "stt_engine": "local",   # speech recognition: "local" (offline) or "elevenlabs"; the wake word is always local
     "elevenlabs_voice": "",  # ElevenLabs voice ID for English replies; empty = the first voice on the account
     "elevenlabs_voice_es": "",  # ElevenLabs voice ID for Spanish replies; empty = the English one
+    "jessyos_url": "ws://127.0.0.1:8642",  # the JessyOS hub (the TV launcher) the AI controls: this Mac by default
     "ai_personality": "Friendly, clear and brief: casual when people are hanging out, professional when they talk business.",
 }
 # the free offline voices (tts.VOICES has their files): id -> (language, how the app shows it)
@@ -100,6 +101,10 @@ def validate(new: dict) -> dict:
             value = str(value).strip()
             if not 1 <= len(value) <= 100 or " " in value:
                 raise ValueError("Enter the model name exactly as the provider lists it, like deepseek-v4.1-flash.")
+        elif key == "jessyos_url":
+            value = re.sub(r"^http", "ws", str(value).strip().rstrip("/"))  # the address JessyOS shows works as is
+            if not re.fullmatch(r"wss?://[A-Za-z0-9.-]+(:\d{1,5})?", value):
+                raise ValueError("The JessyOS address is like ws://127.0.0.1:8642 or https://your-mac.your-tailnet.ts.net")
         elif key == "ai_personality":
             value = str(value).strip()[:500]
         elif key == "wake_word":
@@ -129,6 +134,14 @@ if __name__ == "__main__":  # self-check
                 {"language": "fr"}, {"tts_voice": "hfc_male"}, {"tts_voice_en": "ald"}, {"tts_engine": "x"}, {"elevenlabs_voice": "../voices"}, {"ai_base_url": "http://evil.example/v1"}, {"ai_base_url": "http://localhost.evil.com/v1"}, {"ai_model": "two words"}):
         try:
             validate(bad)
+            raise AssertionError(f"should reject {bad}")
+        except ValueError:
+            pass
+    assert validate({"jessyos_url": "https://tv.tail1.ts.net/"})["jessyos_url"] == "wss://tv.tail1.ts.net"
+    assert validate({"jessyos_url": "http://192.168.1.20:8642"})["jessyos_url"] == "ws://192.168.1.20:8642"
+    for bad in ("ftp://x", "ws://x/../y", "ws://a b"):
+        try:
+            validate({"jessyos_url": bad})
             raise AssertionError(f"should reject {bad}")
         except ValueError:
             pass

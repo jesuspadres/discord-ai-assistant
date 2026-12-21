@@ -48,12 +48,13 @@ That's it. The **Get started** checklist on Home shows anything still missing.
 | Do this | Say or type |
 |---|---|
 | Bring the bot into your voice channel | `.join` (then `.listen` to talk to it) |
-| Play music | `.play <song or link>`, "pon …", "play …" |
+| Play music | `.play <song or link>`, "pon …", "play …", charts and playlists: "play mexico top 50", "pon éxitos de reggaetón" |
 | Control music | `.skip` `.pause` `.resume` `.stop` `.queue` `.shuffle` `.volume 80`, or just ask |
 | Ask anything | `@bot …` or `.ai …`, or "hey discord, …" in voice |
 | Meeting notes | `.notes`, `.notes stop` |
 | Talk without the wake word | press 🎤 **Talk** on the bot's card |
 | See every command | `.help` |
+| Control the TV (JessyOS; admins only, address in the Assistant tab) | `.jessyos pair` once (type the code the TV shows), then "put on ESPN", "play The Office S3E10 with Spanish subtitles", "next episode", "who's in this?", "go down two and press OK" |
 
 - **Knowledge base**: in the app's **Knowledge** tab, make a file and start each topic with a heading like
   `# Refund policy`. The assistant answers from it and names the file. Changes work right away.
@@ -91,7 +92,7 @@ downloadable apps.
 **Self-checks** (no Discord needed; on Windows use `.venv\Scripts\python`): `selfcheck.py` (music),
 `selfcheck_app.py` (the app), `selfcheck_ai.py` (the AI, with a fake model), `selfcheck_assistant.py` (knowledge,
 catch-up, reminders), `selfcheck_security.py` (safety rules), `selfcheck_card.py` (cards and buttons),
-`selfcheck_voice.py` (voice; Windows only).
+`selfcheck_voice.py` (voice; Windows only), `selfcheck_jessyos.py` (the TV tools, with a fake JessyOS).
 
 If YouTube playback breaks, update yt-dlp first: `pip install -U "yt-dlp[default]"`.
 
