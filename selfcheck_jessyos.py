@@ -1,6 +1,6 @@
 """Offline test of the JessyOS tools: a fake JessyOS hub speaks its WebSocket protocol (hello, pair, chat, key, text),
 the keychain is faked. Nothing reaches a real TV. Run: .venv/bin/python selfcheck_jessyos.py"""
-import asyncio, json, sys
+import asyncio, contextlib, json, sys
 from types import SimpleNamespace
 
 from aiohttp import web
@@ -113,6 +113,34 @@ async def main():
     req.read_outside_text = True
     assert "not done" in ai._blocked("jessyos", {}, req)
     assert {"jessyos", "jessyos_remote"} <= {t["function"]["name"] for t in ai.TOOLS}
+
+    # the TV's names as speech recognition spells them; ordinary words aren't
+    for said in ("play avengers on jessyos", "play avengers on Jesse OS", "open jesflix", "Open Jess flicks", "open chess flix",
+                 "put it on the TV", "pon la tele", "Jessie's OS, next episode", "open jesse flicks"):
+        assert jessyos.mentions_tv(said), said
+    for said in ("play despacito", "I'm on Discord", "jesus is risen", "open the stream", "pon algo tranquilo", "chess"):
+        assert not jessyos.mentions_tv(said), said
+
+    # the owner naming the TV: the AI is told on the message itself that it's for the TV
+    sent_to_model = []
+    async def fake_chat(msgs, tools=True):
+        sent_to_model.append(msgs[-1]["content"])
+        return {"content": "ok"}
+    real_chat, ai.chat = ai.chat, fake_chat
+    bot.CONFIG.update(ai_enabled=True, tts_enabled=False)
+    class TextChan(Chan):
+        id = 7
+        def typing(self):
+            return contextlib.nullcontext() if False else _Typing()
+    class _Typing:
+        async def __aenter__(self): pass
+        async def __aexit__(self, *a): pass
+    keys.pop(jessyos.TOKEN, None)  # not paired: no screen fetch
+    g = SimpleNamespace(id=42, name="g", voice_client=None)
+    for who, expect in ((1, True), (2, False)):
+        await ai.handle("play avengers on Jesse OS", SimpleNamespace(id=who, display_name="J", guild=g, voice=None), TextChan())
+        assert ("this is for the TV" in sent_to_model[-1]) == expect, sent_to_model[-1]
+    ai.chat = real_chat
 
     await runner.cleanup()
     print("jessyos OK")

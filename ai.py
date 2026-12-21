@@ -546,7 +546,9 @@ reply with one short line ("Queued 12 rainy-night songs, starting with Lluvia.")
 - A song described by melody, lyrics or a scene: use what you know plus search_songs with likely titles or \
 lyric words, then say how sure you are.
 - Prefer official versions; skip covers, live and sped-up versions unless asked.
-- The TV (JessyOS; only the bot's owner may use it): anything to watch or do on the TV (movies, shows, a particular \
+- The TV (JessyOS; only the bot's owner may use it). People call it JessyOS, the TV or la tele, and its movie app \
+Jesflix; speech recognition spells them "Jesse OS", "Jessie's OS", "Jess flicks", "chess flix" and the like. Anything \
+to watch or do on the TV (movies, shows, a particular \
 episode, subtitles, dubbed audio, live TV channels, games, streaming apps, the TV's volume, lights, Echo \
 announcements) = jessyos with the person's own words; it knows the catalog, the sports schedule and the screen. \
 Stepping through menus by hand ("down two, OK", "type it") = jessyos_remote. Music for the voice channel stays \
@@ -577,7 +579,8 @@ list_reminders, cancel_reminder.
 - "Take notes / start the meeting / minutes" = meeting_notes start; "stop notes / end the meeting" = stop.
 Voice messages only reach you after someone said your wake word or pressed Talk, so they're meant for you: answer \
 questions and requests in any language, jokes, banter and teasing included (a short playful answer is fine). Reply \
-exactly SKIP only when it's plainly people talking to each other and asks nothing of you."""
+exactly SKIP only when it's plainly people talking to each other and asks nothing of you; anything that names the TV, \
+JessyOS or Jesflix is a request."""
 
 
 _pool: tuple = (None, None)
@@ -1069,8 +1072,11 @@ async def handle(text: str, member: discord.Member, channel, from_voice: bool = 
     # right on the message, where a Spanish-speaking personality and earlier Spanish turns can't outweigh it
     hint = f"reply in {'English' if lang == 'en' else 'Spanish'}" if lang else \
         "reply in the language of this message's own words, not of the song, artist or show names in it"
-    asked = {**turn, "content": turn["content"] + f"\n({hint})"} if CONFIG["language"] == "auto" else turn
+    hints = [hint] if CONFIG["language"] == "auto" else []
     req.tv_owner = await jessyos.allowed(member)
+    if req.tv_owner and jessyos.mentions_tv(text):  # a weak model takes "play avengers on Jesse OS" for music
+        hints.append("this is for the TV: use jessyos with these words, not the music or the Stream view")
+    asked = {**turn, "content": turn["content"] + f"\n({'; '.join(hints)})"} if hints else turn
     tv = await jessyos.on_screen() if req.tv_owner else None  # only the owner may know what's on their TV
     msgs = [{"role": "system", "content": system_prompt(text, member.guild, tv)}, *history[channel.id], asked]
     reply, shown, queued, working_said, nudged = "", None, None, False, False

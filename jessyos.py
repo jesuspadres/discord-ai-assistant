@@ -37,6 +37,16 @@ TOOLS = [
 NAMES = {t["function"]["name"] for t in TOOLS}
 
 
+# the TV and its apps as people say them and speech recognition spells them: "JessyOS", "Jesse OS", "Jessie's OS",
+# "Jesflix", "Jess flicks", "chess flix", "the TV", "la tele"
+TV_WORDS = re.compile(r"\bj[ae]s+(?:y|i|ie|e)?'?s?\s*-?\s*o\.?\s*s\b|\b[jc]h?e?s+(?:e|ie|y)?\s*-?\s*fli(?:x|c?ks?)\b"
+                      r"|\b(?:tv|tele|telly|televisi[oó]n)\b", re.I)
+
+
+def mentions_tv(text: str) -> bool:
+    return bool(TV_WORDS.search(text))
+
+
 async def allowed(user) -> bool:
     """The TV is in the bot owner's home: only whoever owns this bot's Discord application (or its team) may use it,
     not the admins of every server the bot is in."""
